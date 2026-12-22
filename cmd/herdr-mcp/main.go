@@ -32,17 +32,18 @@ const schemaLoadBudget = 20 * time.Second
 const defaultDenyMethods = "events.subscribe,pane.report_agent,pane.report_agent_session,pane.report_metadata,workspace.report_metadata,pane.clear_agent_authority,pane.release_agent,pane.graphics.*,server.ssh_agent.register"
 
 type commonFlags struct {
-	socket          string
-	herdrBinary     string
-	allowMethods    string
-	denyMethods     string
-	concurrency     int
-	longConcurrency int
-	queueDepth      int
-	outageGrace     time.Duration
-	machines        bool
-	machineIdle     time.Duration
-	schemaRefresh   time.Duration
+	experimentalEvents bool // stdio only
+	socket             string
+	herdrBinary        string
+	allowMethods       string
+	denyMethods        string
+	concurrency        int
+	longConcurrency    int
+	queueDepth         int
+	outageGrace        time.Duration
+	machines           bool
+	machineIdle        time.Duration
+	schemaRefresh      time.Duration
 }
 
 // runtimeBundle is what a successful startup produced, including the parts a
@@ -177,6 +178,7 @@ func runStdio(arguments []string) error {
 	flags := flag.NewFlagSet("stdio", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	common := addCommonFlags(flags)
+	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental poll-only MCP Events for pane agent status")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
@@ -186,6 +188,7 @@ func runStdio(arguments []string) error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	common.experimentalEvents = *experimentalEvents
 	bundle, err := buildRuntime(ctx, *common, false)
 	if err != nil {
 		return err
@@ -195,6 +198,7 @@ func runStdio(arguments []string) error {
 	}
 	go watchSchema(ctx, bundle, *common)
 	defer closeMachines(bundle)
+	defer bundle.Server.Close()
 	log.Printf("herdr: version=%s protocol=%d socket=%s tools=%d", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.SocketPath, bundle.Server.ToolCount())
 	log.Printf("machines: %s", describeMachineRouting(ctx, bundle, *common))
 	return bundle.Server.MCP.Run(ctx, &mcp.StdioTransport{})
@@ -365,6 +369,8 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		Version: version,
 		Allow:   splitCSV(flags.allowMethods),
 		Deny:    splitCSV(flags.denyMethods),
+
+		ExperimentalEvents: flags.experimentalEvents,
 	}
 	if flags.machines {
 		runtimeDir, dirErr := herdr.DefaultRuntimeDir()

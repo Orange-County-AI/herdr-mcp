@@ -60,6 +60,9 @@ type Server struct {
 	// session. Nil disables routing and leaves the tool schemas local-only.
 	Machines MachineRouter
 
+	// events is nil unless experimental events are enabled.
+	events *statusEvents
+
 	// mu guards the fields Reload swaps while calls are in flight.
 	mu      sync.Mutex
 	allow   []string
@@ -77,6 +80,9 @@ type Options struct {
 	// Machines, when set, adds a "machine" argument to every routable tool and
 	// dispatches those calls to the selected local or remote session.
 	Machines MachineRouter
+	// ExperimentalEvents adds poll-only MCP Events. Stdio only: callers that
+	// serve HTTPHandler must leave it off.
+	ExperimentalEvents bool
 }
 
 // New registers one MCP tool for every selected method in the Herdr request schema.
@@ -85,7 +91,7 @@ func New(options Options) (*Server, error) {
 		Name:    "herdr-mcp",
 		Title:   "Herdr socket API",
 		Version: options.Version,
-	}, &mcp.ServerOptions{Instructions: instructions})
+	}, serverOptions(options))
 
 	server := &Server{
 		MCP:      mcpServer,
@@ -102,7 +108,22 @@ func New(options Options) (*Server, error) {
 	if server.Machines != nil {
 		server.registerMachineList()
 	}
+	if options.ExperimentalEvents {
+		if err := server.registerEvents(); err != nil {
+			return nil, err
+		}
+	}
 	return server, nil
+}
+
+func serverOptions(options Options) *mcp.ServerOptions {
+	result := &mcp.ServerOptions{Instructions: instructions}
+	if options.ExperimentalEvents {
+		// Setting Capabilities replaces the SDK default, which is logging.
+		result.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+		result.Capabilities.AddExtension(eventsExtension, map[string]any{})
+	}
+	return result
 }
 
 // register swaps the tool surface to the one this schema describes. It is the
@@ -168,6 +189,9 @@ func (s *Server) Reload(schema *herdr.Schema) (added, removed []string, err erro
 
 	if err := s.register(schema); err != nil {
 		return nil, nil, err
+	}
+	if s.events != nil {
+		s.events.reset()
 	}
 
 	s.mu.Lock()
