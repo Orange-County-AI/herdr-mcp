@@ -177,6 +177,19 @@ claude mcp add --transport stdio --scope user herdr -- herdr-mcp stdio
 ```
 
 
+## Streamable HTTP protocol support
+
+`/mcp` serves both protocol generations, chosen by the `Mcp-Protocol-Version`
+request header:
+
+- **MCP 2026-07-28** is stateless: `server/discover`, `tools/list` and
+  `tools/call` need no handshake. Tool-list changes arrive over
+  `subscriptions/listen`, and closing a request cancels its call.
+- **Older revisions** use `initialize` and `Mcp-Session-Id` sessions, with the
+  GET event stream for notifications.
+
+Authentication is checked on every request in both modes.
+
 ## Native private HTTPS with bearer authentication
 
 The default remains `127.0.0.1:8091` over HTTP; stdio is unchanged. For a
@@ -468,7 +481,7 @@ An allow list is evaluated first; the deny list always wins.
 
 ```text
 herdr-mcp serve [flags]            Streamable HTTP/HTTPS at /mcp plus GET /healthz
-herdr-mcp stdio [flags]            MCP over stdin/stdout
+herdr-mcp stdio [flags]            MCP over stdin/stdout; see Experimental status Events
 herdr-mcp doctor [flags]           schema/socket compatibility check
 herdr-mcp install-service [flags]  install and start a systemd user service
 herdr-mcp version
@@ -503,6 +516,47 @@ Common configuration:
 `serve` refuses wildcard/public listeners and unauthenticated private listeners.
 Use native authenticated private HTTPS, or Cloudflare Access with a loopback origin.
 
+## Experimental status Events (stdio only)
+
+`herdr-mcp stdio --experimental-events` offers the
+[MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx)
+(Beta, [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md))
+for one event, `pane.agent_status_changed`. It is off by default. Delivery is
+poll only: `events/list` and `events/poll`. `serve` does not accept the flag,
+and push and webhooks are not implemented.
+
+These are protocol requests made by the client, not tools a model can call. A
+client needs MCP `2026-07-28` and support for poll delivery; ordinary tool
+support does not imply either.
+
+```json
+{"name":"pane.agent_status_changed","arguments":{"pane_id":"w1:p1","machine":"local:work"},"cursor":null}
+```
+
+`pane_id` is required. `machine` takes the same selectors as tools; omit it for
+the startup socket. A null or missing `cursor` means "from now": no events and a
+fresh cursor. Send that cursor back, with the same arguments, to receive later
+events. `hasMore` means poll again at once, otherwise wait `nextPollMs`
+(2000). `maxEvents` defaults to 100 and is capped at 256; `maxAgeMs` bounds
+replay age.
+
+Each event carries `eventId`, `name`, `timestamp` (when the bridge received it)
+and `data` with `pane_id` and `agent_status`, nothing else. A report that
+repeats the current status, such as a title change, is dropped.
+
+`truncated: true` means events may have been missed: the pane went unpolled for
+five minutes, more than 256 events piled up, `maxAgeMs` excluded some, the
+connection to Herdr dropped, the tool schema reloaded or the bridge restarted.
+Read the pane's current state with tools when that matters. Nothing is
+persisted, and even without `truncated` not every transition is guaranteed:
+Herdr can fall behind its own event history without saying so.
+
+The bridge holds one `events.subscribe` connection per watched pane, at most 32;
+a further pane gets `ResourceExhausted`. A dropped connection is reopened by the
+next poll, after buffered events are delivered. The events follow the
+`events.wait` method policy: deny it and `events/list` is empty and polls fail.
+`events.subscribe` stays unavailable as a tool.
+
 ## Development
 
 ```sh
@@ -518,62 +572,3 @@ with trusted and untrusted test CAs. Run `go test ./...`, `go test -race ./...`,
 ## License
 
 Apache-2.0.
-
-### Experimental status Events (stdio only)
-
-`herdr-mcp stdio --experimental-events` enables protocol-level `events/list`
-and `events/poll` for `pane.agent_status_changed`. It is disabled by default.
-This is an experiment against [SEP 3415 at revision
-4165cc2e580afa795842002f631edbbe17c63757](https://github.com/pja-ant/modelcontextprotocol/blob/4165cc2e580afa795842002f631edbbe17c63757/seps/3415-events-extension.md),
-not a new wait tool. The SEP text says Accepted while its upstream PR remains
-open. A client must implement that Events contract and MCP `2026-07-28`;
-ordinary MCP tool support, including in ChatGPT, does not imply event support.
-HTTP `serve` does not accept the flag. An event-enabled server cannot be served
-through `HTTPHandler`. Push, webhooks and persistence are not implemented.
-
-Discovery advertises `capabilities.extensions["io.modelcontextprotocol/events"]`
-and a poll-only event descriptor with `inputSchema` and `payloadSchema`. The
-extension observes only events allowed by the existing `events.wait` method
-policy. Excluding `events.wait` hides the descriptor and rejects polls, even
-with the flag enabled. The internal `events.subscribe` connection is still not
-exposed as an MCP tool. Schema reload closes cached event streams.
-
-For example, send `events/poll` with these parameters:
-
-```json
-{"name":"pane.agent_status_changed","arguments":{"pane_id":"p1","machine":"local:work"},"cursor":null}
-```
-
-`pane_id` is required. Omit `machine` for the startup socket, or use the existing
-selectors from `machine_list`. A pane ID belongs to that session; keep both
-arguments unchanged on subsequent polls. A missing or null cursor starts now,
-returning an empty `events` array and a fresh opaque cursor. Send that cursor
-back to receive later events. Results carry `resultType: "complete"`, `events`,
-`cursor`, `truncated`, `hasMore`, and `nextPollMs` (currently 1000). Follow
-`hasMore` immediately to drain pages. `maxEvents` accepts 1–256 (default 100),
-and optional nonnegative `maxAgeMs` bounds replay age.
-
-Each occurrence contains `eventId`, `name`, `timestamp`, and `data` with only
-`pane_id` and `agent_status`. Timestamps are bridge receipt time because Herdr
-supplies no source timestamp or stable event ID. Buffered occurrences retain
-the same ID across repeated polls. Herdr also emits these events for presentation
-changes, so successive events can report the same status. Titles, agent names, terminal output and
-other metadata are discarded. Treat status payloads as untrusted data; receipt
-of an event does not authorize a tool action.
-
-The bridge keeps at most 32 pane subscriptions, each retaining 256 occurrences.
-One fixed-pane producer connection is shared for each resolved client and pane;
-watching another pane does not rebuild existing filters. Stop polling to release
-a watch after 60 seconds of inactivity (cleanup runs every 30 seconds). At
-capacity new watches return `ResourceExhausted`, rather than evicting active
-watches. Shutdown closes all producer connections. Polling a saved remote route
-uses the same discovery and protocol checks as tools and keeps its SSH route
-active while it is used.
-
-Buffer overflow, an age cutoff, source disconnect/loss, idle expiry, schema
-reload, or bridge restart can skip events. A recovered poll reports
-`truncated: true` with a fresh cursor; save it and fetch authoritative state with
-tools if completeness matters. A failed source reconnect returns an error and
-does not advance the cursor. Events during disconnected intervals cannot be
-recovered. There is no background reconnect loop and no guarantee of delivery
-across restarts. Keep polling more frequently than the 60-second idle lease.

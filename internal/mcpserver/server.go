@@ -26,7 +26,7 @@ Prefer agent_prompt, agent_wait, and agent_read for agent conversations. pane_se
 Close, remove, unlink, uninstall, release, and server-stop methods are destructive. Only call them when the user explicitly intends that state change.
 events_subscribe and harness-internal lifecycle reporting are intentionally omitted from this client-facing tool surface.
 
-Saved SSH machines: most tools take an optional machine argument naming one of Herdr's saved machines by label or profile id. Call machine_list to see them; omit machine for the local session. Each machine is an independent Herdr server, so workspace, tab, pane and agent IDs are scoped to it: two machines can both have w1:p1 or an agent named reviewer. Discover IDs on the machine you intend to drive, never reuse a local one there. Connections are made over SSH on first use and a failed remote call never falls back to the local session, so a connection error does not prove a mutation was not applied -- inspect remote state before retrying. Tools that act on the attached client (window title, popup, announcements, live handoff) are local-only and take no machine argument.`
+Session routing: most tools take an optional machine argument. Call machine_list for a live roster of local sessions and saved SSH machines with their sessions or per-host discovery errors. Copy a selector: local:<name> reaches a local socket without SSH, ssh:<profile-id>/<session> reaches that remote session, and ssh:<profile-id> uses the saved profile's configured session. Components are percent-encoded when necessary. Existing machine labels/IDs and unambiguous bare local session names work; name collisions require explicit selectors. Omit machine for the bridge startup socket. IDs are scoped per session: discover them on the intended session and keep the same selector on follow-up calls. Stopped sessions, missing sockets and protocol mismatches fail explicitly; routing never starts a server or falls back to another socket. Connections to remote sessions use SSH on first use. A connection error does not prove a mutation was not applied; inspect state on the same session before retrying. Client-scoped tools (window title, popup, announcements, live handoff) act on the attached startup client and take no machine argument.`
 
 // defaultSlowCallThreshold is the point past which a *successful* call still
 // earns a log line. This server writes no response bytes until the tool
@@ -56,8 +56,8 @@ type Server struct {
 	Logf func(format string, args ...any)
 	// SlowCallThreshold overrides defaultSlowCallThreshold.
 	SlowCallThreshold time.Duration
-	// Machines routes a call carrying a "machine" argument to that saved SSH
-	// machine. Nil disables routing and leaves the tool schemas local-only.
+	// Machines routes a call carrying a "machine" argument to the selected Herdr
+	// session. Nil disables routing and leaves the tool schemas local-only.
 	Machines MachineRouter
 
 	// mu guards the fields Reload swaps while calls are in flight.
@@ -75,7 +75,7 @@ type Options struct {
 	Allow   []string
 	Deny    []string
 	// Machines, when set, adds a "machine" argument to every routable tool and
-	// dispatches those calls to the named saved SSH machine.
+	// dispatches those calls to the selected local or remote session.
 	Machines MachineRouter
 }
 
@@ -194,12 +194,43 @@ func (s *Server) ToolCount() int {
 	return len(s.toolSet)
 }
 
+// statelessProtocol is the first MCP revision served without sessions.
+const statelessProtocol = "2026-07-28"
+
 // HTTPHandler returns the Streamable HTTP transport suitable for /mcp.
+//
+// The SDK serves one of two modes per handler, so requests are split by their
+// protocol version header. MCP 2026-07-28 needs stateless mode. Older clients
+// keep sessions, which carry their GET stream (tools/list_changed) and let
+// notifications/cancelled reach a call in flight.
 func (s *Server) HTTPHandler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, &mcp.StreamableHTTPOptions{
-		// The HTTP listener is loopback-only and normally reached through a
-		// Cloudflare Tunnel, whose public Host header is expected.
-		DisableLocalhostProtection: true,
+	handler := func(options mcp.StreamableHTTPOptions) http.Handler {
+		// The outer httptransport guard authenticates every request and checks
+		// Host/Origin, including an explicitly allowed Cloudflare hostname.
+		options.DisableLocalhostProtection = true
+		return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, &options)
+	}
+	sessions := handler(mcp.StreamableHTTPOptions{})
+	stateless := handler(mcp.StreamableHTTPOptions{
+		Stateless: true,
+		// Closing the request is how these clients cancel a call. Without
+		// this an abandoned wait holds its long-poll slot until it times out.
+		PropagateRequestCancellation: true,
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Revisions are ISO dates, so string order is release order.
+		if r.Header.Get("Mcp-Protocol-Version") >= statelessProtocol {
+			// The Go SDK client also sends this after closing a request,
+			// without the _meta its own server demands, and drops the
+			// connection on the 400. The close already cancelled the call.
+			if r.Method == http.MethodPost && r.Header.Get("Mcp-Method") == "notifications/cancelled" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			stateless.ServeHTTP(w, r)
+			return
+		}
+		sessions.ServeHTTP(w, r)
 	})
 }
 
