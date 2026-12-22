@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +38,8 @@ type Remote struct {
 
 	ctlPath   string
 	localSock string
+	// masterPID is the backgrounded ssh, for when ctlPath can no longer reach it.
+	masterPID int
 	// lastUsed is unix nanoseconds, atomic because the pool's reaper reads it
 	// on its own goroutine while tool calls are writing it.
 	lastUsed atomic.Int64
@@ -43,6 +48,10 @@ type Remote struct {
 	done     chan struct{}
 	teardown sync.Once
 	closed   sync.Once
+
+	callMu      sync.Mutex
+	activeCalls int
+	retired     bool
 }
 
 // SSH budgets. connectTimeout bounds the control-master handshake, which on a
@@ -173,6 +182,12 @@ func DialRemote(parent context.Context, machine Machine, wantProtocol int, runti
 			machine.Label, status.Version, status.Protocol, wantProtocol)
 	}
 
+	// Temporary runtime directories can disappear while the bridge stays alive.
+	// Validate before removing old sockets or asking ssh to bind new ones.
+	if err := ensureRuntimeDir(runtimeDir); err != nil {
+		return nil, err
+	}
+
 	tag := socketTag(machine)
 	remote := &Remote{
 		Machine:   machine,
@@ -217,6 +232,7 @@ func DialRemote(parent context.Context, machine Machine, wantProtocol int, runti
 		return nil, fmt.Errorf("ssh %s: %s", machine.Target, firstLine(detail))
 	}
 
+	remote.masterPID = remote.findMaster(dialCtx)
 	remote.Client = &Client{SocketPath: remote.localSock}
 	if err := remote.waitForSocket(parent, wantProtocol); err != nil {
 		remote.killMaster()
@@ -274,9 +290,34 @@ func (r *Remote) waitForSocket(ctx context.Context, wantProtocol int) error {
 
 // Call sends one method to this machine through its own admission-control queue.
 func (r *Remote) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	r.callMu.Lock()
+	if r.retired {
+		r.callMu.Unlock()
+		return nil, fmt.Errorf("remote forward was retired before dispatch; resolve the machine again")
+	}
+	r.activeCalls++
+	r.callMu.Unlock()
+	defer func() {
+		r.callMu.Lock()
+		r.activeCalls--
+		r.callMu.Unlock()
+	}()
 	r.Touch()
 	defer r.Touch()
 	return r.Queue.Call(ctx, method, params)
+}
+
+// retireIfIdle fences old callers before replacing an unlinked forward.
+// A caller that already obtained this Remote either finishes before retirement
+// or fails before dispatch. In-flight mutations are never interrupted/replayed.
+func (r *Remote) retireIfIdle() bool {
+	r.callMu.Lock()
+	defer r.callMu.Unlock()
+	if r.activeCalls != 0 {
+		return false
+	}
+	r.retired = true
+	return true
 }
 
 // Touch records that this connection is in use, deferring the idle reaper.
@@ -333,6 +374,54 @@ func (r *Remote) killMaster() {
 		"-o", "ControlPath="+r.ctlPath,
 		"-O", "exit", r.Machine.Target,
 	).Run()
+	r.killOrphan()
+}
+
+var masterPIDPattern = regexp.MustCompile(`pid=(\d+)`)
+
+// findMaster asks the control master for its process id; zero means unknown.
+func (r *Remote) findMaster(ctx context.Context) int {
+	output, err := sshCommand(ctx,
+		"-o", "BatchMode=yes",
+		"-o", "ControlPath="+r.ctlPath,
+		"-O", "check", r.Machine.Target,
+	).CombinedOutput()
+	match := masterPIDPattern.FindSubmatch(output)
+	if err != nil || match == nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(string(match[1]))
+	return pid
+}
+
+// killOrphan ends a master that lost its control socket, which `-O exit` cannot
+// reach and ControlPersist=yes would otherwise keep alive forever.
+//
+// The handle is taken before the argv check so a reused pid is never signalled.
+// SIGKILL, because a master exiting cleanly unlinks its control path, which by
+// then may belong to its replacement. Without /proc (macOS) this does nothing.
+func (r *Remote) killOrphan() {
+	if r.masterPID <= 0 {
+		return
+	}
+	process, err := os.FindProcess(r.masterPID)
+	if err != nil {
+		return
+	}
+	defer process.Release()
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", r.masterPID))
+	if err == nil && isMaster(cmdline, r.ctlPath) {
+		_ = process.Kill()
+	}
+}
+
+// isMaster recognises a master by its argv. Depending on how OpenSSH was built
+// that is either the original arguments or a rewritten "ssh: <path> [mux]".
+func isMaster(cmdline []byte, ctlPath string) bool {
+	if strings.HasPrefix(string(cmdline), "ssh: "+ctlPath+" [mux]") {
+		return true
+	}
+	return slices.Contains(strings.Split(string(cmdline), "\x00"), "ControlPath="+ctlPath)
 }
 
 // socketTag names this machine's sockets. The label alone is not enough: two
