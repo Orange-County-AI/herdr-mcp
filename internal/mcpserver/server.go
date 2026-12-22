@@ -194,14 +194,43 @@ func (s *Server) ToolCount() int {
 	return len(s.toolSet)
 }
 
+// statelessProtocol is the first MCP revision served without sessions.
+const statelessProtocol = "2026-07-28"
+
 // HTTPHandler returns the Streamable HTTP transport suitable for /mcp.
+//
+// The SDK serves one of two modes per handler, so requests are split by their
+// protocol version header. MCP 2026-07-28 needs stateless mode. Older clients
+// keep sessions, which carry their GET stream (tools/list_changed) and let
+// notifications/cancelled reach a call in flight.
 func (s *Server) HTTPHandler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, &mcp.StreamableHTTPOptions{
-		// MCP 2026-07-28 tool discovery requires a stateless HTTP transport.
-		Stateless: true,
+	handler := func(options mcp.StreamableHTTPOptions) http.Handler {
 		// The outer httptransport guard authenticates every request and checks
 		// Host/Origin, including an explicitly allowed Cloudflare hostname.
-		DisableLocalhostProtection: true,
+		options.DisableLocalhostProtection = true
+		return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, &options)
+	}
+	sessions := handler(mcp.StreamableHTTPOptions{})
+	stateless := handler(mcp.StreamableHTTPOptions{
+		Stateless: true,
+		// Closing the request is how these clients cancel a call. Without
+		// this an abandoned wait holds its long-poll slot until it times out.
+		PropagateRequestCancellation: true,
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Revisions are ISO dates, so string order is release order.
+		if r.Header.Get("Mcp-Protocol-Version") >= statelessProtocol {
+			// The Go SDK client also sends this after closing a request,
+			// without the _meta its own server demands, and drops the
+			// connection on the 400. The close already cancelled the call.
+			if r.Method == http.MethodPost && r.Header.Get("Mcp-Method") == "notifications/cancelled" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			stateless.ServeHTTP(w, r)
+			return
+		}
+		sessions.ServeHTTP(w, r)
 	})
 }
 
