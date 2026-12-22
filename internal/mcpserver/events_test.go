@@ -113,7 +113,8 @@ func (f *fakeHerdr) report(pane, status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statuses[pane] = status
-	fmt.Fprintf(f.streams[pane], `{"event":"pane.agent_status_changed","data":{"pane_id":%q,"agent_status":%q,"title":"secret"}}`+"\n", pane, status)
+	// The ID on the wire differs from the subscribed one, as after a pane move.
+	fmt.Fprintf(f.streams[pane], `{"event":"pane.agent_status_changed","data":{"pane_id":"moved","agent_status":%q,"title":"secret"}}`+"\n", status)
 }
 
 func (f *fakeHerdr) drop(pane string) {
@@ -247,6 +248,9 @@ func TestEventsCursorsPagesAndRepeats(t *testing.T) {
 	}
 	if empty := h.poll(&rest.Cursor); len(empty.Events) != 0 || empty.Truncated || empty.Cursor != rest.Cursor {
 		t.Fatalf("empty = %+v", empty)
+	}
+	if rest.Events[0].Data.PaneID != "p1" {
+		t.Fatalf("pane_id = %q", rest.Events[0].Data.PaneID)
 	}
 	encoded, _ := json.Marshal(rest)
 	if strings.Contains(string(encoded), "secret") {
@@ -397,6 +401,9 @@ func TestEventsErrorsAndCapacity(t *testing.T) {
 		if _, err := h.try("p1", nil, edit); errorCode(err) != jsonrpc.CodeInvalidParams {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if _, err := h.server.pollEvents(context.Background(), nil, nil); errorCode(err) != jsonrpc.CodeInvalidParams {
+		t.Fatalf("no params: %v", err)
 	}
 	if _, err := h.try("nope", nil); errorCode(err) != codeNotFound {
 		t.Fatalf("unknown pane: %v", err)

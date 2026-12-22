@@ -43,7 +43,6 @@ type streamLine struct {
 	Error *APIError `json:"error"`
 	Event string    `json:"event"`
 	Data  struct {
-		PaneID      string `json:"pane_id"`
 		AgentStatus string `json:"agent_status"`
 	} `json:"data"`
 }
@@ -110,14 +109,14 @@ func (s *StatusStream) read() (streamLine, error) {
 }
 
 // Next blocks until the pane reports a status. Any error ends the stream.
-func (s *StatusStream) Next() (paneID, status string, err error) {
+func (s *StatusStream) Next() (status string, err error) {
 	for {
 		line, err := s.read()
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 		if line.Event == "pane.agent_status_changed" && line.Data.AgentStatus != "" {
-			return line.Data.PaneID, line.Data.AgentStatus, nil
+			return line.Data.AgentStatus, nil
 		}
 	}
 }

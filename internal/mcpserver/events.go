@@ -304,7 +304,7 @@ func (e *statusEvents) connect(ctx context.Context, caller herdr.Transport, key 
 		watch.lost = watch.last
 	}
 	watch.status, watch.stream = status, stream
-	go e.consume(watch, stream)
+	go e.consume(watch, key.pane, stream)
 	return nil
 }
 
@@ -328,10 +328,12 @@ func paneStatus(ctx context.Context, caller herdr.Transport, pane string) (strin
 	return decoded.Pane.AgentStatus, nil
 }
 
-func (e *statusEvents) consume(watch *statusWatch, stream *herdr.StatusStream) {
+// consume labels events with the pane the client asked for: after a move Herdr
+// keeps the old ID working but reports the new one.
+func (e *statusEvents) consume(watch *statusWatch, pane string, stream *herdr.StatusStream) {
 	defer stream.Close()
 	for {
-		pane, status, err := stream.Next()
+		status, err := stream.Next()
 		e.mu.Lock()
 		if watch.stream != stream {
 			e.mu.Unlock()
@@ -487,6 +489,10 @@ func (s *Server) listEvents(context.Context, *mcp.ServerSession, *eventsListPara
 }
 
 func (s *Server) pollEvents(ctx context.Context, _ *mcp.ServerSession, params *eventsPollParams) (*eventsPollResult, error) {
+	// The SDK passes nil when a request has no params.
+	if params == nil {
+		return nil, invalidParams("params are required")
+	}
 	if params.Name != statusEventName || !s.eventsAllowed() {
 		return nil, &jsonrpc.Error{Code: codeNotFound, Message: "NotFound: no such event", Data: json.RawMessage(`{"kind":"event"}`)}
 	}
