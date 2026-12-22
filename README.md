@@ -177,6 +177,19 @@ claude mcp add --transport stdio --scope user herdr -- herdr-mcp stdio
 ```
 
 
+## Streamable HTTP protocol support
+
+`/mcp` serves both protocol generations, chosen by the `Mcp-Protocol-Version`
+request header:
+
+- **MCP 2026-07-28** is stateless: `server/discover`, `tools/list` and
+  `tools/call` need no handshake. Tool-list changes arrive over
+  `subscriptions/listen`, and closing a request cancels its call.
+- **Older revisions** use `initialize` and `Mcp-Session-Id` sessions, with the
+  GET event stream for notifications.
+
+Authentication is checked on every request in both modes.
+
 ## Native private HTTPS with bearer authentication
 
 The default remains `127.0.0.1:8091` over HTTP; stdio is unchanged. For a
