@@ -481,7 +481,7 @@ An allow list is evaluated first; the deny list always wins.
 
 ```text
 herdr-mcp serve [flags]            Streamable HTTP/HTTPS at /mcp plus GET /healthz
-herdr-mcp stdio [flags]            MCP over stdin/stdout
+herdr-mcp stdio [flags]            MCP over stdin/stdout; see Experimental status Events
 herdr-mcp doctor [flags]           schema/socket compatibility check
 herdr-mcp install-service [flags]  install and start a systemd user service
 herdr-mcp version
@@ -515,6 +515,47 @@ Common configuration:
 
 `serve` refuses wildcard/public listeners and unauthenticated private listeners.
 Use native authenticated private HTTPS, or Cloudflare Access with a loopback origin.
+
+## Experimental status Events (stdio only)
+
+`herdr-mcp stdio --experimental-events` offers the
+[MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx)
+(Beta, [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md))
+for one event, `pane.agent_status_changed`. It is off by default. Delivery is
+poll only: `events/list` and `events/poll`. `serve` does not accept the flag,
+and push and webhooks are not implemented.
+
+These are protocol requests made by the client, not tools a model can call. A
+client needs MCP `2026-07-28` and support for poll delivery; ordinary tool
+support does not imply either.
+
+```json
+{"name":"pane.agent_status_changed","arguments":{"pane_id":"w1:p1","machine":"local:work"},"cursor":null}
+```
+
+`pane_id` is required. `machine` takes the same selectors as tools; omit it for
+the startup socket. A null or missing `cursor` means "from now": no events and a
+fresh cursor. Send that cursor back, with the same arguments, to receive later
+events. `hasMore` means poll again at once, otherwise wait `nextPollMs`
+(2000). `maxEvents` defaults to 100 and is capped at 256; `maxAgeMs` bounds
+replay age.
+
+Each event carries `eventId`, `name`, `timestamp` (when the bridge received it)
+and `data` with `pane_id` and `agent_status`, nothing else. A report that
+repeats the current status, such as a title change, is dropped.
+
+`truncated: true` means events may have been missed: the pane went unpolled for
+five minutes, more than 256 events piled up, `maxAgeMs` excluded some, the
+connection to Herdr dropped, the tool schema reloaded or the bridge restarted.
+Read the pane's current state with tools when that matters. Nothing is
+persisted, and even without `truncated` not every transition is guaranteed:
+Herdr can fall behind its own event history without saying so.
+
+The bridge holds one `events.subscribe` connection per watched pane, at most 32;
+a further pane gets `ResourceExhausted`. A dropped connection is reopened by the
+next poll, after buffered events are delivered. The events follow the
+`events.wait` method policy: deny it and `events/list` is empty and polls fail.
+`events.subscribe` stays unavailable as a tool.
 
 ## Development
 
