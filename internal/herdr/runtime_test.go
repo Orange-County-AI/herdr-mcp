@@ -2,10 +2,13 @@ package herdr
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeDirRestoresMissingDirectory(t *testing.T) {
@@ -138,5 +141,55 @@ func TestRemoteRetirementProtectsActiveCalls(t *testing.T) {
 	}
 	if _, err := remote.Call(ctx, "pane.send_text", nil); err == nil || !strings.Contains(err.Error(), "before dispatch") {
 		t.Fatalf("old reference did not fail before dispatch: %v", err)
+	}
+}
+
+func TestKillOrphanOnlySignalsItsOwnMaster(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("needs /proc")
+	}
+	ctl := filepath.Join(t.TempDir(), "c.sock")
+	start := func(arg string) (*exec.Cmd, chan error) {
+		cmd := exec.Command("/bin/sh", "-c", "read line", arg)
+		if _, err := cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		// Start can return a moment before /proc shows the new argv.
+		path := fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if got, err := os.ReadFile(path); err == nil && strings.Contains(string(got), arg) {
+				break
+			}
+		}
+		return cmd, done
+	}
+	other, otherDone := start("ControlPath=" + ctl + ".other")
+	(&Remote{ctlPath: ctl, masterPID: other.Process.Pid}).killOrphan()
+	select {
+	case <-otherDone:
+		t.Fatal("killed a process that is not this master")
+	case <-time.After(200 * time.Millisecond):
+	}
+	master, masterDone := start("ControlPath=" + ctl)
+	(&Remote{ctlPath: ctl, masterPID: master.Process.Pid}).killOrphan()
+	select {
+	case <-masterDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("orphaned master survived")
+	}
+}
+
+func TestIsMasterAcceptsRewrittenTitle(t *testing.T) {
+	if !isMaster([]byte("ssh: /run/c.sock [mux]\x00\x00"), "/run/c.sock") {
+		t.Fatal("rewritten title not recognised")
+	}
+	if isMaster([]byte("ssh: /run/other.sock [mux]\x00"), "/run/c.sock") {
+		t.Fatal("matched another master")
 	}
 }
