@@ -560,9 +560,12 @@ next poll, after buffered events are delivered. The events follow the
 ## Development
 
 ```sh
-mise run check
-mise run build
+make setup   # the pinned Go (go.mod) and the modules
+make check   # formatting, vet and tests
+make build
 ```
+
+`make fmt` formats the sources. A claude.ai cloud session runs `make setup` as it starts.
 
 The bridge has no generated copy of Herdr's API types. Tests cover schema extraction and reference closure, socket request/response behavior, MCP tool forwarding, stdio, systemd service installation, Cloudflare Access JWT
 validation, bearer/session authentication, Host/Origin checks, and native HTTPS
