@@ -17,7 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Experimental, poll-only MCP Events (SEP-3415) for pane agent status.
+// Experimental, poll-only MCP Events (SEP-3415) for pane or terminal status.
 // Everything lives in memory: whatever cannot be replayed is reported to the
 // client as truncated.
 
@@ -78,10 +78,10 @@ type eventsPollResult struct {
 }
 
 type eventOccurrence struct {
-	EventID   string     `json:"eventId"`
-	Name      string     `json:"name"`
-	Timestamp string     `json:"timestamp"`
-	Data      statusData `json:"data"`
+	EventID   string `json:"eventId"`
+	Name      string `json:"name"`
+	Timestamp string `json:"timestamp"`
+	Data      any    `json:"data"`
 
 	seq      uint64
 	received time.Time
@@ -101,21 +101,28 @@ type statusWatch struct {
 	// statusEvents.mu.
 	starting sync.Mutex
 
-	epoch  string
-	last   uint64 // highest sequence assigned
-	lost   uint64 // cursors below this may have missed something
-	events []eventOccurrence
+	eventLog
 	status string
-	stream *herdr.StatusStream // nil while disconnected
+	stream *herdr.StatusStream
 	polled time.Time
 	closed bool
 }
 
+type eventLog struct {
+	epoch  string
+	last   uint64 // highest sequence assigned
+	lost   uint64 // cursors below this may have missed something
+	events []eventOccurrence
+}
+
 type statusEvents struct {
-	mu      sync.Mutex
-	watches map[watchKey]*statusWatch
-	closed  bool
-	stop    chan struct{}
+	terminals func() herdr.TerminalFeed
+	terminal  string
+	feed      *terminalWatch
+	mu        sync.Mutex
+	watches   map[watchKey]*statusWatch
+	closed    bool
+	stop      chan struct{}
 
 	lease time.Duration
 	now   func() time.Time
@@ -146,6 +153,9 @@ func newStatusEvents() *statusEvents {
 func (e *statusEvents) sweep() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.feed != nil && e.now().Sub(e.feed.polled) >= e.lease {
+		e.dropFeedLocked()
+	}
 	for key, watch := range e.watches {
 		if e.now().Sub(watch.polled) >= e.lease {
 			e.dropLocked(key, watch)
@@ -168,6 +178,7 @@ func (e *statusEvents) dropLocked(key watchKey, watch *statusWatch) {
 func (e *statusEvents) reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.dropFeedLocked()
 	for key, watch := range e.watches {
 		e.dropLocked(key, watch)
 	}
@@ -198,15 +209,17 @@ func (e *statusEvents) watch(key watchKey) (*statusWatch, error) {
 				Data:    json.RawMessage(fmt.Sprintf(`{"limit":"subscriptions","max":%d}`, eventsMaxWatches)),
 			}
 		}
-		var random [8]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return nil, err
-		}
-		watch = &statusWatch{epoch: hex.EncodeToString(random[:])}
+		watch = &statusWatch{eventLog: newEventLog()}
 		e.watches[key] = watch
 	}
 	watch.polled = e.now()
 	return watch, nil
+}
+
+func newEventLog() eventLog {
+	var random [8]byte
+	rand.Read(random[:])
+	return eventLog{epoch: hex.EncodeToString(random[:])}
 }
 
 type pollRequest struct {
@@ -356,17 +369,21 @@ func (e *statusEvents) appendLocked(watch *statusWatch, pane, status string) {
 		return
 	}
 	watch.status = status
+	watch.eventLog.append(statusEventName, statusData{PaneID: pane, AgentStatus: status}, e.now(), eventsBuffer)
+}
+
+func (watch *eventLog) append(name string, data any, received time.Time, limit int) {
 	watch.last++
-	received := e.now()
+
 	watch.events = append(watch.events, eventOccurrence{
 		EventID:   watch.epoch + "-" + strconv.FormatUint(watch.last, 10),
-		Name:      statusEventName,
+		Name:      name,
 		Timestamp: received.UTC().Format(time.RFC3339Nano),
-		Data:      statusData{PaneID: pane, AgentStatus: status},
+		Data:      data,
 		seq:       watch.last,
 		received:  received,
 	})
-	if extra := len(watch.events) - eventsBuffer; extra > 0 {
+	if extra := len(watch.events) - limit; extra > 0 {
 		watch.lost = max(watch.lost, watch.events[extra-1].seq)
 		watch.events = append(watch.events[:0], watch.events[extra:]...)
 	}
@@ -375,6 +392,10 @@ func (e *statusEvents) appendLocked(watch *statusWatch, pane, status string) {
 func (e *statusEvents) read(watch *statusWatch, request pollRequest) *eventsPollResult {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return watch.eventLog.read(request, e.now(), nil)
+}
+
+func (watch *eventLog) read(request pollRequest, now time.Time, matches func(eventOccurrence) bool) *eventsPollResult {
 	result := &eventsPollResult{
 		ResultType: "complete",
 		Events:     []eventOccurrence{},
@@ -388,10 +409,10 @@ func (e *statusEvents) read(watch *statusWatch, request pollRequest) *eventsPoll
 	default:
 		result.Truncated = request.seq < watch.lost
 		for _, event := range watch.events {
-			if event.seq <= request.seq {
+			if event.seq <= request.seq || matches != nil && !matches(event) {
 				continue
 			}
-			if request.maxAge != nil && e.now().Sub(event.received).Milliseconds() > *request.maxAge {
+			if request.maxAge != nil && now.Sub(event.received).Milliseconds() > *request.maxAge {
 				result.Truncated = true
 				continue
 			}
@@ -429,17 +450,10 @@ func parsePoll(params *eventsPollParams) (pane, selector string, request pollReq
 	if pane == "" {
 		return "", "", request, invalidParams("arguments.pane_id is required")
 	}
-	request.maxEvents = eventsDefaultPage
-	if params.MaxEvents != nil {
-		if *params.MaxEvents < 1 {
-			return "", "", request, invalidParams("maxEvents must be at least 1")
-		}
-		request.maxEvents = min(*params.MaxEvents, eventsBuffer)
+	request, err = parseLimits(params, eventsBuffer)
+	if err != nil {
+		return "", "", request, err
 	}
-	if params.MaxAgeMs != nil && *params.MaxAgeMs < 0 {
-		return "", "", request, invalidParams("maxAgeMs must not be negative")
-	}
-	request.maxAge = params.MaxAgeMs
 	if params.Cursor != nil {
 		epoch, number, found := strings.Cut(*params.Cursor, ".")
 		seq, parseErr := strconv.ParseUint(number, 10, 64)
@@ -451,17 +465,46 @@ func parsePoll(params *eventsPollParams) (pane, selector string, request pollReq
 	return pane, selector, request, nil
 }
 
-// eventsAllowed ties the extension to the events.wait method policy.
+func parseLimits(params *eventsPollParams, limit int) (request pollRequest, err error) {
+	request.maxEvents = eventsDefaultPage
+	if params.MaxEvents != nil {
+		if *params.MaxEvents < 1 {
+			return request, invalidParams("maxEvents must be at least 1")
+		}
+		request.maxEvents = min(*params.MaxEvents, limit)
+	}
+	if params.MaxAgeMs != nil && *params.MaxAgeMs < 0 {
+		return request, invalidParams("maxAgeMs must not be negative")
+	}
+	request.maxAge = params.MaxAgeMs
+	return request, nil
+}
+
+func (s *Server) eventName() string {
+	if s.events.terminals != nil {
+		return terminalEventName
+	}
+	return statusEventName
+}
+
 func (s *Server) eventsAllowed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, allowed := s.toolSet["events_wait"]
+	method := "events_wait"
+	if s.events.terminals != nil {
+		method = "terminal_wait"
+	}
+	_, allowed := s.toolSet[method]
 	return allowed
 }
 
 func (s *Server) listEvents(context.Context, *mcp.ServerSession, *eventsListParams) (*eventsListResult, error) {
 	result := &eventsListResult{ResultType: "complete", Events: []eventDescriptor{}}
 	if !s.eventsAllowed() {
+		return result, nil
+	}
+	if s.events.terminals != nil {
+		result.Events = append(result.Events, terminalDescriptor())
 		return result, nil
 	}
 	properties := map[string]any{"pane_id": map[string]any{"type": "string", "description": "Pane to watch."}}
@@ -493,15 +536,18 @@ func (s *Server) pollEvents(ctx context.Context, _ *mcp.ServerSession, params *e
 	if params == nil {
 		return nil, invalidParams("params are required")
 	}
-	if params.Name != statusEventName || !s.eventsAllowed() {
+	if params.Name != s.eventName() || !s.eventsAllowed() {
 		return nil, &jsonrpc.Error{Code: codeNotFound, Message: "NotFound: no such event", Data: json.RawMessage(`{"kind":"event"}`)}
+	}
+	ctx, cancel := context.WithTimeout(ctx, eventsPollTimeout)
+	defer cancel()
+	if s.events.terminals != nil {
+		return s.pollTerminals(ctx, params)
 	}
 	pane, selector, request, err := parsePoll(params)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, eventsPollTimeout)
-	defer cancel()
 	// Resolved on every poll, like a tool call: a removed or edited route must
 	// not keep serving, and resolving keeps an SSH forward from idling out.
 	caller, err := s.callerFor(ctx, "events.wait", selector)
@@ -532,8 +578,9 @@ func rpcError(err error) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
 }
 
-func (s *Server) registerEvents() error {
+func (s *Server) registerEvents(options Options) error {
 	s.events = newStatusEvents()
+	s.events.terminals, s.events.terminal = options.Terminals, options.Terminal
 	if err := mcp.AddReceivingCustomMethod(s.MCP, "events/list", s.listEvents); err != nil {
 		return err
 	}

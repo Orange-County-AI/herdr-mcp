@@ -207,7 +207,7 @@ func runStdio(arguments []string) error {
 	flags := flag.NewFlagSet("stdio", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	common := addCommonFlags(flags)
-	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental poll-only MCP Events for pane agent status")
+	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental poll-only MCP Events for pane or terminal status")
 	addBackendFlag(flags, common)
 	if err := flags.Parse(arguments); err != nil {
 		return err
@@ -343,12 +343,11 @@ func addBackendFlag(flags *flag.FlagSet, common *commonFlags) {
 // classicFlags shape only the classic backend. Each value says what hc has
 // instead, if anything.
 var classicFlags = map[string]string{
-	"socket":              "; set HC_SOCKET instead",
-	"herdr-bin":           "; put hc on PATH instead",
-	"machines":            "",
-	"machine-idle":        "",
-	"schema-refresh":      "",
-	"experimental-events": "",
+	"socket":         "; set HC_SOCKET instead",
+	"herdr-bin":      "; put hc on PATH instead",
+	"machines":       "",
+	"machine-idle":   "",
+	"schema-refresh": "",
 }
 
 // selectBackend applies what --backend hc changes about the common flags.
@@ -503,6 +502,9 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 	}
 	if flags.backend == "hc" {
 		options.Instructions = hcInstructions
+		core := client.(*hc.Client)
+		options.Terminals = core.TerminalFeed
+		options.Terminal = hc.TerminalID(core.Socket())
 		options.Readable = hc.Readable
 	}
 	if flags.machines {

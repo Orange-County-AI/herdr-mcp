@@ -50,7 +50,7 @@ func hcEnvironment(t *testing.T) string {
 }
 
 // fakeCore answers hello and every other request, reporting the latter.
-func fakeCore(t *testing.T, socket string) <-chan map[string]any {
+func fakeCore(t *testing.T, socket string, feeds ...chan net.Conn) <-chan map[string]any {
 	t.Helper()
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -78,6 +78,11 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 					if request["method"] != "hello" {
 						requests <- request
 						switch request["method"] {
+						case "events.subscribe":
+							result = `{"seq":0,"terminals":[{"address":"t3","pid":12}]}`
+							if len(feeds) > 0 {
+								feeds[0] <- conn
+							}
 						case "templates.list":
 							result = `{"templates":[]}`
 						case "terminal.run":
@@ -108,6 +113,9 @@ func startStdioHC(ctx context.Context, t *testing.T) *mcp.ClientSession {
 	command.Env = append(os.Environ(), "HERDR_MCP_STDIO_HC_TEST_HELPER=1")
 	command.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "test"}, nil)
+	if err := mcp.AddSendingCustomMethod[*hcPoll, *hcPage](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command, TerminateDuration: time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +128,11 @@ func TestStdioHCProcess(t *testing.T) {
 	if os.Getenv("HERDR_MCP_STDIO_HC_TEST_HELPER") != "1" {
 		return
 	}
-	if err := runStdio([]string{"--backend", "hc"}); err != nil {
+	args := []string{"--backend", "hc"}
+	if os.Getenv("TEST_HC_EVENTS") == "1" {
+		args = append(args, "--experimental-events")
+	}
+	if err := runStdio(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -354,7 +366,6 @@ func TestBackendHCRefusesWhatItCannotDo(t *testing.T) {
 		"does not use --machines":       {"--backend", "hc", "--machines=false"},
 		"does not use --machine-idle":   {"--backend", "hc", "--machine-idle", "1m"},
 		"does not use --schema-refresh": {"--backend", "hc", "--schema-refresh", "0"},
-		"--experimental-events":         {"--backend", "hc", "--experimental-events"},
 	} {
 		if err := runStdio(arguments); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: error = %v, want %q", arguments, err, want)
@@ -415,5 +426,67 @@ func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
 	}
 	if len(classic) != 0 {
 		t.Fatalf("classic Herdr received %v", <-classic)
+	}
+}
+
+type hcPoll struct {
+	mcp.ParamsBase
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments"`
+	Cursor    string            `json:"cursor,omitempty"`
+}
+type hcPage struct {
+	mcp.ResultBase
+	Cursor string `json:"cursor"`
+	Events []struct {
+		Data struct {
+			Status string `json:"status"`
+		} `json:"data"`
+	} `json:"events"`
+}
+
+func TestStdioHCEvents(t *testing.T) {
+	root := hcEnvironment(t)
+	t.Setenv("TEST_HC_EVENTS", "1")
+	feeds := make(chan net.Conn, 1)
+	fakeCore(t, filepath.Join(root, "hc.sock"), feeds)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session := startStdioHC(ctx, t)
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "events_subscribe" {
+			t.Fatal(tool.Name)
+		}
+	}
+	p := &hcPoll{Name: "terminal.status", Arguments: map[string]string{"terminal": "t3"}}
+	poll := func() *hcPage {
+		page, err := mcp.CallCustomMethod[*hcPoll, *hcPage](ctx, session, "events/poll", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	first := poll()
+	if first.Cursor == "" || len(first.Events) != 0 {
+		t.Fatal(first)
+	}
+	p.Cursor = first.Cursor
+	select {
+	case conn := <-feeds:
+		fmt.Fprintln(conn, `{"jsonrpc":"2.0","method":"event","params":{"type":"status","seq":1,"terminal":"t3","data":{"status":{"state":"blocked"}}}}`)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for {
+		if page := poll(); len(page.Events) > 0 {
+			if page.Events[0].Data.Status != "blocked" {
+				t.Fatal(page)
+			}
+			return
+		}
 	}
 }

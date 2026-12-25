@@ -89,6 +89,8 @@ type Options struct {
 	// ExperimentalEvents adds poll-only MCP Events. Stdio only: callers that
 	// serve HTTPHandler must leave it off.
 	ExperimentalEvents bool
+	Terminals          func() herdr.TerminalFeed
+	Terminal           string
 }
 
 // New registers one MCP tool for every selected method in the Herdr request schema.
@@ -116,7 +118,7 @@ func New(options Options) (*Server, error) {
 		server.registerMachineList()
 	}
 	if options.ExperimentalEvents {
-		if err := server.registerEvents(); err != nil {
+		if err := server.registerEvents(options); err != nil {
 			return nil, err
 		}
 	}
