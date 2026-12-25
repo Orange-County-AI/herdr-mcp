@@ -120,17 +120,7 @@ func TestTerminalFeedSilence(t *testing.T) {
 	}
 }
 
-func TestTerminalFeedDifferentCore(t *testing.T) {
-	fake := fakeCore(t, func(string) string { return `"result":{"generation":1,"core":{"id":"new"}}` })
-	c := client(t, fake.socket)
-	c.coreOnce.Do(func() { c.coreID = "old" })
-	err := c.TerminalFeed()(t.Context(), func(herdr.TerminalUpdate) { t.Fatal("unexpected snapshot") })
-	if err == nil || !strings.Contains(err.Error(), "different hc core") || !slices.Equal(fake.requests(), []string{"1:hello"}) {
-		t.Fatalf("%v: %v", fake.requests(), err)
-	}
-}
-
-func TestLateFinish(t *testing.T) {
+func TestLateFinishAndStartCompletion(t *testing.T) {
 	r := terminalRecord{Address: "box/t3", Parent: "t1", State: "finished"}
 	for _, f := range []facts{{Type: "created", Terminal: r.Address, Data: r}, {Terminals: []terminalRecord{r}}} {
 		u := f.reduce(make(map[string]terminalRecord), false)
@@ -138,9 +128,6 @@ func TestLateFinish(t *testing.T) {
 			t.Errorf("late finish: %+v", u)
 		}
 	}
-}
-
-func TestStartCompletes(t *testing.T) {
 	for _, reason := range []string{"", "spawn_pending"} {
 		records := map[string]terminalRecord{"t2": {Address: "t2", State: "live", Reason: reason}}
 		f := facts{Type: "created", Terminal: "t2", Data: terminalRecord{State: "live", PID: 7}}

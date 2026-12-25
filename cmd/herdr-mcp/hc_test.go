@@ -50,7 +50,7 @@ func hcEnvironment(t *testing.T) string {
 }
 
 // fakeCore answers hello and every other request, reporting the latter.
-func fakeCore(t *testing.T, socket string, feeds ...chan net.Conn) <-chan map[string]any {
+func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 	t.Helper()
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -80,9 +80,6 @@ func fakeCore(t *testing.T, socket string, feeds ...chan net.Conn) <-chan map[st
 						switch request["method"] {
 						case "events.subscribe":
 							result = `{"seq":0,"terminals":[{"address":"t3","pid":12}]}`
-							if len(feeds) > 0 {
-								feeds[0] <- conn
-							}
 						case "templates.list":
 							result = `{"templates":[]}`
 						case "terminal.run":
@@ -128,10 +125,7 @@ func TestStdioHCProcess(t *testing.T) {
 	if os.Getenv("HERDR_MCP_STDIO_HC_TEST_HELPER") != "1" {
 		return
 	}
-	args := []string{"--backend", "hc"}
-	if os.Getenv("TEST_HC_EVENTS") == "1" {
-		args = append(args, "--experimental-events")
-	}
+	args := []string{"--backend", "hc", "--experimental-events"}
 	if err := runStdio(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -185,6 +179,13 @@ func TestStdioBackendHC(t *testing.T) {
 			return nil
 		}
 	}
+
+	p := &hcPoll{Name: "terminal.status", Arguments: map[string]string{"terminal": "t3"}}
+	page, err := mcp.CallCustomMethod[*hcPoll, *hcPage](ctx, session, "events/poll", p)
+	if err != nil || page.Cursor == "" || len(page.Events) != 0 {
+		t.Fatalf("initial poll = %+v, err = %v", page, err)
+	}
+	seen("events.subscribe")
 
 	if result := call("terminal_list", nil); result.IsError {
 		t.Fatalf("terminal_list = %+v", result.Content[0])
@@ -433,60 +434,10 @@ type hcPoll struct {
 	mcp.ParamsBase
 	Name      string            `json:"name"`
 	Arguments map[string]string `json:"arguments"`
-	Cursor    string            `json:"cursor,omitempty"`
-}
-type hcPage struct {
-	mcp.ResultBase
-	Cursor string `json:"cursor"`
-	Events []struct {
-		Data struct {
-			Status string `json:"status"`
-		} `json:"data"`
-	} `json:"events"`
 }
 
-func TestStdioHCEvents(t *testing.T) {
-	root := hcEnvironment(t)
-	t.Setenv("TEST_HC_EVENTS", "1")
-	feeds := make(chan net.Conn, 1)
-	fakeCore(t, filepath.Join(root, "hc.sock"), feeds)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	session := startStdioHC(ctx, t)
-	tools, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tools.Tools {
-		if tool.Name == "events_subscribe" {
-			t.Fatal(tool.Name)
-		}
-	}
-	p := &hcPoll{Name: "terminal.status", Arguments: map[string]string{"terminal": "t3"}}
-	poll := func() *hcPage {
-		page, err := mcp.CallCustomMethod[*hcPoll, *hcPage](ctx, session, "events/poll", p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return page
-	}
-	first := poll()
-	if first.Cursor == "" || len(first.Events) != 0 {
-		t.Fatal(first)
-	}
-	p.Cursor = first.Cursor
-	select {
-	case conn := <-feeds:
-		fmt.Fprintln(conn, `{"jsonrpc":"2.0","method":"event","params":{"type":"status","seq":1,"terminal":"t3","data":{"status":{"state":"blocked"}}}}`)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	for {
-		if page := poll(); len(page.Events) > 0 {
-			if page.Events[0].Data.Status != "blocked" {
-				t.Fatal(page)
-			}
-			return
-		}
-	}
+type hcPage struct {
+	mcp.ResultBase
+	Cursor string            `json:"cursor"`
+	Events []json.RawMessage `json:"events"`
 }

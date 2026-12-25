@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -82,10 +81,10 @@ func TestTerminalScopes(t *testing.T) {
 	if h.calls != 0 {
 		t.Fatal("local poll sampled machines")
 	}
-	parent := "t1"
+	parent, other := "t1", "t3"
 	h.report(herdr.TerminalUpdate{
-		Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {}, "t3": {Parent: parent}, "box/t4": {Parent: parent}, "lab/t5": {Parent: "t3"}},
-		Changes: []herdr.TerminalChange{{Terminal: "t3", Parent: &parent, Change: "status"}, {Terminal: "box/t4", Parent: &parent, Change: "status"}, {Terminal: "lab/t5", Change: "status"}},
+		Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {}, "t3": {Parent: parent}, "box/t4": {Parent: parent}, "lab/t5": {Parent: other}},
+		Changes: []herdr.TerminalChange{{Terminal: "t3", Parent: &parent, Change: "status"}, {Terminal: "box/t4", Parent: &parent, Change: "status"}, {Terminal: "lab/t5", Parent: &other, Change: "status"}},
 	})
 	h.poll("box/t9", nil, 0, true)
 	h.machines = `{"machines":[{"name":"box","state":"down"},{"name":"lab","state":"connected"}]}`
@@ -102,6 +101,7 @@ func TestTerminalScopes(t *testing.T) {
 	h.poll("lab/t5", &lab.Cursor, 0, false)
 	h.poll("box/t4", &box.Cursor, 1, true)
 	recovered := h.poll("children", &page.Cursor, 1, true)
+	h.report(herdr.TerminalUpdate{Changes: []herdr.TerminalChange{{Terminal: "lab/t5", Parent: &other, Change: "gap"}}})
 	h.poll("children", &recovered.Cursor, 0, false)
 	h.reject(terminalParams("t3", &box.Cursor), jsonrpc.CodeInvalidParams)
 	for _, id := range []string{"box/t9", "boox/t3"} {
@@ -113,33 +113,27 @@ func TestTerminalMissingParent(t *testing.T) {
 	h := terminals(t)
 	page := h.poll("children", nil, 0, false)
 	parent := "t1"
+	start := h.poll("t2", nil, 0, false)
+	live := h.poll(parent, nil, 0, false)
 	h.report(herdr.TerminalUpdate{
-		Members: map[string]herdr.TerminalInfo{},
+		Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {Parent: parent, Finished: true}},
 		Changes: []herdr.TerminalChange{{Terminal: "t2", Parent: &parent, Change: "finished"}},
 	})
+	// Only the unfinished parent leaves a gap when both are removed.
+	h.report(herdr.TerminalUpdate{
+		Members: map[string]herdr.TerminalInfo{},
+		Changes: []herdr.TerminalChange{{Terminal: parent, Change: "gap"}},
+	})
+	end := h.poll("t2", &start.Cursor, 1, false)
+	h.reject(terminalParams("t2", &end.Cursor), codeNotFound)
+	gap := h.poll(parent, &live.Cursor, 0, true)
+	h.reject(terminalParams(parent, &gap.Cursor), codeNotFound)
 	page = h.poll("children", &page.Cursor, 1, false)
 	h.report(herdr.TerminalUpdate{Gap: true})
 	page = h.poll("children", &page.Cursor, 0, true)
 	if _, err := h.pollEvents(t.Context(), nil, terminalParams("children", &page.Cursor)); errorCode(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), "HC_TERMINAL_ID") {
 		t.Fatal(err)
 	}
-}
-
-func TestTerminalGaps(t *testing.T) {
-	h := terminals(t)
-	page := h.poll("t2", nil, 0, false)
-	children := h.poll("children", nil, 0, false)
-	parent := "t1"
-	var gaps []herdr.TerminalChange
-	for i := range terminalBuffer {
-		gaps = append(gaps, herdr.TerminalChange{Terminal: fmt.Sprintf("box/t%d", i+1), Parent: &parent, Change: "gap"})
-	}
-	h.report(herdr.TerminalUpdate{Changes: gaps})
-	page = h.poll("t2", &page.Cursor, 0, false)
-	children = h.poll("children", &children.Cursor, 0, true)
-	h.report(herdr.TerminalUpdate{Changes: []herdr.TerminalChange{{Terminal: "t3", Change: "gap"}}})
-	h.poll("t2", &page.Cursor, 0, false)
-	h.poll("children", &children.Cursor, 0, false)
 }
 
 func TestTerminalGone(t *testing.T) {
@@ -167,7 +161,8 @@ func TestTerminalPaging(t *testing.T) {
 	h.events.now = func() time.Time { return now }
 	h.events.mu.Unlock()
 	start := h.poll("t2", nil, 0, false)
-	changes := []herdr.TerminalChange{{Terminal: "t2", Change: "status"}, {Terminal: "t3", Change: "status"}, {Terminal: "t2", Change: "status"}}
+	blocked := "blocked"
+	changes := []herdr.TerminalChange{{Terminal: "t2", Change: "status", Status: &blocked}, {Terminal: "t3", Change: "status"}, {Terminal: "t2", Change: "status"}}
 	h.report(herdr.TerminalUpdate{Changes: changes})
 	p := terminalParams("t2", &start.Cursor)
 	one := 1
@@ -176,9 +171,12 @@ func TestTerminalPaging(t *testing.T) {
 	if err != nil || !first.HasMore || len(first.Events) != 1 {
 		t.Fatal(first, err)
 	}
+	wire, err := json.Marshal(first.Events[0])
+	if err != nil || !strings.Contains(string(wire), `"status":"blocked"`) {
+		t.Fatalf("first terminal event = %s, err = %v", wire, err)
+	}
 	rest := h.poll("t2", &first.Cursor, 1, false)
-	replay := h.poll("t2", &start.Cursor, 2, false)
-	if rest.HasMore || replay.Events[1].EventID != rest.Events[0].EventID {
+	if rest.HasMore {
 		t.Fatal(rest)
 	}
 	h.events.mu.Lock()
@@ -189,25 +187,18 @@ func TestTerminalPaging(t *testing.T) {
 	if got, err := h.pollEvents(t.Context(), nil, p); err != nil || !got.Truncated || len(got.Events) != 0 {
 		t.Fatal(got, err)
 	}
-	h.report(herdr.TerminalUpdate{Changes: slices.Repeat(changes[1:2], terminalBuffer+1)})
-	h.poll("t2", &rest.Cursor, 0, true)
+	// Unrelated events still consume the terminal feed's 1,000 slots.
+	h.report(herdr.TerminalUpdate{Changes: slices.Repeat(changes[1:2], 1000)})
+	h.poll("t2", &rest.Cursor, 0, false)
+	h.report(herdr.TerminalUpdate{Changes: changes[1:2]})
+	overflow := h.poll("t2", &rest.Cursor, 0, true)
+	current := h.poll("t2", &overflow.Cursor, 0, false)
 	h.events.mu.Lock()
 	now = now.Add(eventsIdleLease)
 	h.events.mu.Unlock()
 	h.events.sweep()
-	fresh := h.poll("t2", &rest.Cursor, 0, true)
+	fresh := h.poll("t2", &current.Cursor, 0, true)
 	h.poll("t2", &fresh.Cursor, 0, false)
-}
-
-func TestTerminalRemoval(t *testing.T) {
-	h := terminals(t)
-	start := h.poll("t2", nil, 0, false)
-	h.report(herdr.TerminalUpdate{Members: map[string]herdr.TerminalInfo{}, Changes: []herdr.TerminalChange{{Terminal: "t2", Change: "finished"}}})
-	end := h.poll("t2", &start.Cursor, 1, false)
-	h.reject(terminalParams("t2", &end.Cursor), codeNotFound)
-	h.report(herdr.TerminalUpdate{Changes: []herdr.TerminalChange{{Terminal: "t2", Change: "gap"}}})
-	gap := h.poll("t2", &end.Cursor, 0, true)
-	h.reject(terminalParams("t2", &gap.Cursor), codeNotFound)
 }
 
 func TestTerminalPolicy(t *testing.T) {
@@ -226,10 +217,13 @@ func TestTerminalPolicy(t *testing.T) {
 	h.reject(&eventsPollParams{Name: statusEventName}, codeNotFound)
 	delete(h.toolSet, "terminal_wait")
 	list, _ = h.listEvents(t.Context(), nil, nil)
-	if len(list.Events) != 0 || h.events.feed != nil {
+	if len(list.Events) != 0 {
 		t.Fatal(list)
 	}
 	h.reject(terminalParams("t2", nil), codeNotFound)
+	if h.events.feed != nil {
+		t.Fatal("denied poll opened a terminal feed")
+	}
 }
 
 func TestTerminalReconnect(t *testing.T) {

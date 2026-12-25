@@ -235,11 +235,16 @@ func TestChangedCoreRefusesTerminalCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	err := c.TerminalFeed()(ctx, func(herdr.TerminalUpdate) { t.Fatal("unexpected snapshot") })
+	if err == nil || err.Error() != want {
+		t.Fatalf("terminal feed: %v", err)
+	}
+
 	changed.Store(false)
 	if _, err := queue.Call(ctx, "terminal.send", send); err != nil {
 		t.Fatal(err)
 	}
-	requests := []string{"1:hello", "2:hello", "3:hello", "4:hello", "4:server.status", "5:hello", "6:hello", "6:terminal.send"}
+	requests := []string{"1:hello", "2:hello", "3:hello", "4:hello", "4:server.status", "5:hello", "6:hello", "7:hello", "7:terminal.send"}
 	if got := fake.requests(); !slices.Equal(got, requests) {
 		t.Fatalf("requests = %v", got)
 	}
