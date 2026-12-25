@@ -126,7 +126,7 @@ func (p *Pool) connectLocal(session Session) (Transport, error) {
 		return nil, err
 	}
 	if p.StartupQueue != nil {
-		startupInfo, err := os.Stat(p.StartupQueue.Client.SocketPath)
+		startupInfo, err := os.Stat(p.StartupQueue.Client.Socket())
 		if err == nil && os.SameFile(info, startupInfo) {
 			return verifiedQueue{queue: p.StartupQueue}, nil
 		}

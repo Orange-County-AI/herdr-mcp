@@ -83,25 +83,9 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, fmt.Errorf("arguments for %s are not valid JSON", method)
 	}
 
-	request := struct {
-		ID     string          `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}{
-		ID:     fmt.Sprintf("herdr-mcp:%d", c.sequence.Add(1)),
-		Method: method,
-		Params: params,
-	}
-	body, err := json.Marshal(request)
+	conn, err := Dial(ctx, c.SocketPath)
 	if err != nil {
-		return nil, fmt.Errorf("encode %s request: %w", method, err)
-	}
-	body = append(body, '\n')
-
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", c.SocketPath)
-	if err != nil {
-		return nil, &UnavailableError{SocketPath: c.SocketPath, Err: err}
+		return nil, err
 	}
 	defer conn.Close()
 
@@ -117,16 +101,63 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
 
-	if _, err := conn.Write(body); err != nil {
-		return nil, callFailure(ctx, method, time.Since(started), budget, err)
+	request := Request{ID: fmt.Sprintf("herdr-mcp:%d", c.sequence.Add(1)), Method: method, Params: params}
+	result, failure, err := Exchange(conn, request, func(err error) error {
+		return CallFailure(ctx, method, time.Since(started), budget, err)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		var apiErr APIError
+		if err := json.Unmarshal(failure, &apiErr); err != nil || apiErr.Message == "" {
+			return nil, &APIError{Message: string(failure)}
+		}
+		return nil, &apiErr
+	}
+	return result, nil
+}
+
+// Socket is the path this client dials.
+func (c *Client) Socket() string { return c.SocketPath }
+
+// Request is one newline-delimited socket request. Only hc sets JSONRPC.
+type Request struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      string          `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+// Dial opens a call's connection. A failure is an *UnavailableError.
+func Dial(ctx context.Context, socketPath string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, &UnavailableError{SocketPath: socketPath, Err: err}
+	}
+	return conn, nil
+}
+
+// Exchange writes one request and reads its reply line, returning the result or
+// the reply's error object. failed names the cause of a socket write or read
+// error; the caller owns the connection's deadline.
+func Exchange(conn net.Conn, request Request, failed func(error) error) (result, failure json.RawMessage, err error) {
+	method := request.Method
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode %s request: %w", method, err)
+	}
+	if _, err := conn.Write(append(body, '\n')); err != nil {
+		return nil, nil, failed(err)
 	}
 	limited := io.LimitReader(conn, maxResponseBytes+1)
 	line, readErr := bufio.NewReader(limited).ReadBytes('\n')
 	if len(line) > maxResponseBytes {
-		return nil, fmt.Errorf("%s response exceeds %d bytes", method, maxResponseBytes)
+		return nil, nil, fmt.Errorf("%s response exceeds %d bytes", method, maxResponseBytes)
 	}
 	if readErr != nil && len(line) == 0 {
-		return nil, callFailure(ctx, method, time.Since(started), budget, readErr)
+		return nil, nil, failed(readErr)
 	}
 
 	var response struct {
@@ -135,19 +166,15 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		Error  json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(line, &response); err != nil {
-		return nil, fmt.Errorf("decode %s response: %w", method, err)
+		return nil, nil, fmt.Errorf("decode %s response: %w", method, err)
 	}
 	if len(response.Error) > 0 && string(response.Error) != "null" {
-		var apiErr APIError
-		if err := json.Unmarshal(response.Error, &apiErr); err != nil || apiErr.Message == "" {
-			return nil, &APIError{Message: string(response.Error)}
-		}
-		return nil, &apiErr
+		return nil, response.Error, nil
 	}
 	if len(response.Result) == 0 {
-		return nil, fmt.Errorf("%s response has neither result nor error", method)
+		return nil, nil, fmt.Errorf("%s response has neither result nor error", method)
 	}
-	return response.Result, nil
+	return response.Result, nil, nil
 }
 
 // Ping confirms that the socket and selected Herdr binary use the same protocol.
@@ -169,7 +196,7 @@ func (c *Client) Ping(ctx context.Context) (version string, protocol int, err er
 	return pong.Version, pong.Protocol, nil
 }
 
-// callFailure names the real cause of a socket write/read failure.
+// CallFailure names the real cause of a socket write/read failure.
 //
 // Cancelling the context closes the connection out from under the in-flight
 // read, so the raw error is "use of closed network connection" -- which reads
@@ -177,7 +204,7 @@ func (c *Client) Ping(ctx context.Context) (version string, protocol int, err er
 // expired socket deadline is likewise reported as a bare "i/o timeout" that a
 // caller cannot tell apart from Herdr refusing the request. Both are the same
 // opaque failure from the outside, so both get attributed here.
-func callFailure(ctx context.Context, method string, elapsed, budget time.Duration, err error) error {
+func CallFailure(ctx context.Context, method string, elapsed, budget time.Duration, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		reason := "was cancelled by the caller"
 		if errors.Is(ctxErr, context.DeadlineExceeded) {

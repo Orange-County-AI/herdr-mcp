@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -16,9 +17,13 @@ var argumentAliases = map[string]map[string]string{
 func normalizeArguments(method string, input map[string]any, raw json.RawMessage) (json.RawMessage, []string, error) {
 	arguments := map[string]any{}
 	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &arguments); err != nil {
+		// UseNumber re-encodes a large integer as it arrived.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&arguments); err != nil {
 			return nil, nil, fmt.Errorf("arguments must be a JSON object: %w", err)
 		}
+		plainNumbers(arguments)
 	}
 
 	aliases := argumentAliases[method]
@@ -44,6 +49,27 @@ func normalizeArguments(method string, input map[string]any, raw json.RawMessage
 		return nil, nil, fmt.Errorf("encode normalized arguments: %w", err)
 	}
 	return encoded, notes, nil
+}
+
+// plainNumbers rewrites 100.0 and 1e2 as 100; integer digits stay as written.
+func plainNumbers(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if strings.ContainsAny(v.String(), ".eE") {
+			if f, err := v.Float64(); err == nil {
+				return f
+			}
+		}
+	case map[string]any:
+		for key, item := range v {
+			v[key] = plainNumbers(item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = plainNumbers(item)
+		}
+	}
+	return value
 }
 
 func validateArgumentObject(schema map[string]any, arguments map[string]any, root map[string]any) error {
@@ -85,6 +111,10 @@ func validateArgumentValue(name string, schema map[string]any, value any, root m
 		return err
 	}
 	if enum, ok := resolved["enum"].([]any); ok {
+		// The schema's numbers are float64, an argument's integer is json.Number.
+		if number, ok := value.(json.Number); ok {
+			value, _ = number.Float64()
+		}
 		for _, allowed := range enum {
 			if value == allowed {
 				return nil

@@ -122,37 +122,42 @@ func TestQueueKeepsLongPollsOutOfTheWorkingLane(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "herdr.sock")
 	release := make(chan struct{})
 	stop := serveSocket(t, path, nil, func(request map[string]any) string {
-		if request["method"] == "agent.wait" {
+		if method := request["method"]; method == "agent.wait" || method == "terminal.wait" || method == "terminal.put" {
 			<-release
 		}
 		return `{"type":"ok"}`
 	})
 	defer stop()
+	defer close(release) // before stop, which waits for the parked connections
 
 	queue := NewQueue(context.Background(), &Client{SocketPath: path}, 0)
-	queue.Concurrency = 2
-	queue.LongConcurrency = 8
+	// One working slot, so any long poll that lands there fills it. The three
+	// parked below fill their own lane.
+	queue.Concurrency = 1
+	queue.LongConcurrency = 3
 	queue.Logf = func(string, ...any) {}
 
-	for index := 0; index < 4; index++ {
-		go func() { _, _ = queue.Call(context.Background(), "agent.wait", json.RawMessage(`{"target":"a"}`)) }()
+	for _, method := range []string{"agent.wait", "terminal.wait", "terminal.put"} {
+		go func() { _, _ = queue.Call(context.Background(), method, json.RawMessage(`{"target":"a"}`)) }()
 	}
 	time.Sleep(150 * time.Millisecond)
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := queue.Call(context.Background(), "pane.list", nil)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("pane.list failed while long polls were parked: %v", err)
+	// terminal.interrupt is normally brief, so a program can still be stopped.
+	for _, method := range []string{"pane.list", "terminal.interrupt"} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := queue.Call(context.Background(), method, nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s failed while long polls were parked: %v", method, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s was starved by parked long polls", method)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("pane.list was starved by parked long polls")
 	}
-	close(release)
 }
 
 // An unbounded queue during an outage just makes everyone wait and then fail.

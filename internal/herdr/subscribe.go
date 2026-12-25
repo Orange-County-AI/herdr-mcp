@@ -22,9 +22,9 @@ func SocketOf(transport any) (string, bool) {
 	case *Client:
 		return t.SocketPath, true
 	case *Queue:
-		return t.Client.SocketPath, true
+		return t.Client.Socket(), true
 	case verifiedQueue:
-		return t.queue.Client.SocketPath, true
+		return t.queue.Client.Socket(), true
 	case *Remote:
 		return t.localSock, true
 	}

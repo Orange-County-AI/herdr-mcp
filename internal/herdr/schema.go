@@ -27,6 +27,8 @@ type Schema struct {
 	// running Herdr had. Comparing digests catches a method set that moved
 	// without the number moving.
 	Digest string `json:"-"`
+	// Descriptions holds the schema's own text per method. Classic has none.
+	Descriptions map[string]string `json:"-"`
 }
 
 // MethodDefinition describes one non-streaming Herdr socket method as an MCP tool.
@@ -38,21 +40,24 @@ type MethodDefinition struct {
 
 // LoadSchema asks the selected Herdr binary for the protocol schema it was built with.
 func LoadSchema(ctx context.Context, binary string) (*Schema, error) {
-	output, err := loadSchemaBytes(ctx, binary)
+	output, err := RunSchema(ctx, binary, classicSchemaArgs...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseSchema(output)
 }
 
-func loadSchemaBytes(ctx context.Context, binary string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, binary, "api", "schema", "--json")
-	output, err := cmd.Output()
+var classicSchemaArgs = []string{"api", "schema", "--json"}
+
+// RunSchema runs a runtime's binary and returns the schema document it prints.
+func RunSchema(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	command := binary + " " + strings.Join(args, " ")
+	output, err := exec.CommandContext(ctx, binary, args...).Output()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return nil, fmt.Errorf("%s api schema --json: %w: %s", binary, err, strings.TrimSpace(string(exitErr.Stderr)))
+			return nil, fmt.Errorf("%s: %w: %s", command, err, strings.TrimSpace(string(exitErr.Stderr)))
 		}
-		return nil, fmt.Errorf("%s api schema --json: %w", binary, err)
+		return nil, fmt.Errorf("%s: %w", command, err)
 	}
 	return output, nil
 }
@@ -134,10 +139,10 @@ func (s *Schema) Methods(allow, deny []string) ([]MethodDefinition, error) {
 			if err != nil {
 				return nil, fmt.Errorf("method %q definition %q: %w", method, name, err)
 			}
-			rewriteRequestRefs(copy)
+			RewriteRefs(copy, requestDefinitionPrefix, "#/$defs/")
 			standaloneDefs[name] = copy
 		}
-		rewriteRequestRefs(input)
+		RewriteRefs(input, requestDefinitionPrefix, "#/$defs/")
 		inlineEnumReferences(input, standaloneDefs)
 		standaloneDefs = referencedDefinitions(input, standaloneDefs)
 		if len(standaloneDefs) > 0 {
@@ -221,21 +226,23 @@ func requestReferences(value any) []string {
 	return refs
 }
 
-func rewriteRequestRefs(value any) {
+// RewriteRefs moves, in place, every $ref under the from prefix to the to
+// prefix.
+func RewriteRefs(value any, from, to string) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
 			if key == "$ref" {
-				if ref, ok := child.(string); ok && strings.HasPrefix(ref, requestDefinitionPrefix) {
-					typed[key] = "#/$defs/" + strings.TrimPrefix(ref, requestDefinitionPrefix)
+				if ref, ok := child.(string); ok && strings.HasPrefix(ref, from) {
+					typed[key] = to + strings.TrimPrefix(ref, from)
 					continue
 				}
 			}
-			rewriteRequestRefs(child)
+			RewriteRefs(child, from, to)
 		}
 	case []any:
 		for _, child := range typed {
-			rewriteRequestRefs(child)
+			RewriteRefs(child, from, to)
 		}
 	}
 }

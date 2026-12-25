@@ -77,7 +77,7 @@ func (c *SchemaCache) Save(data []byte) error {
 // returned note is non-empty when the fallback was used and belongs in the
 // startup log: serving stale tools silently is worse than serving them loudly.
 func LoadSchemaCached(ctx context.Context, binary string, cache *SchemaCache) (*Schema, string, error) {
-	data, liveErr := loadSchemaBytes(ctx, binary)
+	data, liveErr := RunSchema(ctx, binary, classicSchemaArgs...)
 	if liveErr == nil {
 		schema, parseErr := ParseSchema(data)
 		if parseErr == nil {

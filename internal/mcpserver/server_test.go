@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
@@ -85,6 +87,28 @@ func TestDynamicToolBridgesToSocket(t *testing.T) {
 	if len(tools.Tools) != 1 || tools.Tools[0].Name != "pane_read" {
 		t.Fatalf("tools = %+v", tools.Tools)
 	}
+	// A tool says what its method's name says it changes, hc's names included.
+	if !tools.Tools[0].Annotations.ReadOnlyHint {
+		t.Fatalf("pane_read annotations = %+v", tools.Tools[0].Annotations)
+	}
+	for method, want := range map[string]bool{
+		"doc.set": true, "file.write": true, "machine.exec": true, "terminal.interrupt": true, "terminal.keys": true,
+		"terminal.kill": true, "terminal.rm": true, "terminal.run": true, "terminal.send": true,
+		"machine.connect": false, "machine.list": false, "server.status": false,
+		"terminal.list": false, "terminal.put": false, "terminal.wait": false,
+	} {
+		hint := annotations(method).DestructiveHint
+		if got := hint != nil && *hint; got != want {
+			t.Errorf("%s destructive = %v, want %v", method, got, want)
+		}
+	}
+	if !annotations("server.status").ReadOnlyHint {
+		t.Errorf("server.status is not read-only")
+	}
+	// A wait removes a finished terminal started with rm.
+	if wait := annotations("terminal.wait"); wait.ReadOnlyHint || wait.IdempotentHint {
+		t.Errorf("terminal.wait is advertised as read-only or idempotent")
+	}
 	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "pane_read",
 		Arguments: map[string]any{"pane_id": "p1"},
@@ -102,6 +126,45 @@ func TestDynamicToolBridgesToSocket(t *testing.T) {
 	request := <-requestSeen
 	if request["method"] != "pane.read" {
 		t.Fatalf("socket method = %v", request["method"])
+	}
+}
+
+type fixedResult string
+
+func (r fixedResult) Call(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(r), nil
+}
+
+func TestResultObjectReachesTheClientAsSent(t *testing.T) {
+	call := func(result string) *mcp.CallToolResult {
+		server := &Server{Client: fixedResult(result)}
+		return server.dispatch(context.Background(), "doc.get", map[string]any{"type": "object"}, nil)
+	}
+	encoded, err := json.Marshal(call(`{"id":9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"structuredContent":{"id":9007199254740993}`) {
+		t.Fatalf("result = %s", encoded)
+	}
+	if !call(`[1]`).IsError {
+		t.Fatal("a non-object result was accepted")
+	}
+
+	// Arguments reach the backend unrounded too.
+	input := map[string]any{"type": "object", "properties": map[string]any{
+		"id":    map[string]any{"type": "integer"},
+		"level": map[string]any{"enum": []any{float64(1), float64(2)}},
+		"rows":  map[string]any{"type": "integer"},
+		"cols":  map[string]any{"type": "integer"},
+		"value": map[string]any{},
+	}}
+	transport := &recordingTransport{}
+	server := &Server{Client: transport}
+	server.dispatch(context.Background(), "doc.set", input, json.RawMessage(`{"id":9007199254740993,"level":2,"rows":100.0,"cols":1e2,"value":{"ids":[9007199254740993,1e2]}}`))
+	want := []string{`doc.set {"cols":100,"id":9007199254740993,"level":2,"rows":100,"value":{"ids":[9007199254740993,100]}}`}
+	if !slices.Equal(transport.methods, want) {
+		t.Fatalf("sent = %q", transport.methods)
 	}
 }
 

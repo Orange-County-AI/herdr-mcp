@@ -16,6 +16,9 @@ most tools take an optional `machine` argument that runs them on one of Herdr's
 local sessions or saved SSH machines. See [Saved SSH machines](#saved-ssh-machines) and
 [Keeping up with Herdr](#keeping-up-with-herdr).
 
+To drive [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) terminals
+instead, see [herdr-core (`hc`) backend](#herdr-core-hc-backend).
+
 ## Saved SSH machines
 
 Most tools take an optional `machine` argument selecting a Herdr session.
@@ -176,6 +179,54 @@ For example, Claude Code can launch it directly:
 claude mcp add --transport stdio --scope user herdr -- herdr-mcp stdio
 ```
 
+## herdr-core (`hc`) backend
+
+`stdio` and `serve` can expose
+[herdr-core](https://github.com/herdrdev/herdr-core), the terminal runtime whose
+CLI is `hc`, instead of classic Herdr:
+
+```sh
+herdr-mcp stdio --backend hc
+```
+
+> [!WARNING]
+> **Any connected client can run commands and read or change files as your
+> user**, through `machine_exec` and the `file_*` and `terminal_*` tools, on
+> every machine `hc` has added. Unauthenticated, `serve` accepts any local process.
+
+**Tools and policy.** Tools come from `hc schema`, one per method:
+`terminal.list` becomes `terminal_list`. Five are off: `server.stop`,
+`server.restart`, `machine.add`, `machine.rename` and `machine.rm`.
+`--deny-methods` and `HERDR_MCP_DENY_METHODS` only add to them. To turn some on,
+name each exactly in `HERDR_MCP_HC_ENABLE_METHODS` (comma-separated, no globs),
+such as `HERDR_MCP_HC_ENABLE_METHODS=server.stop`; your deny patterns still win.
+`hello`, `rpc.discover`, streams and piecewise uploads (`events.subscribe`,
+`terminal.attach`, `terminal.put_*`) are never offered.
+
+**Which core.** `hc` must be on `PATH`. The bridge picks the socket from
+`HC_SOCKET`, else `socket` in hc's config (even if `hc` rejects the rest of that
+file), else `HC_SESSION`. Starting the bridge runs `hc schema` (with `HC_SOCKET`
+set to a socket from the config), which starts a core if none is running. If that
+fails, so does startup: there is no cached schema and no fallback to classic
+Herdr. Restart the bridge after updating `hc` to pick up new methods.
+
+**Calls.** `terminal_send` and `terminal_keys` wait for a person typing in that
+terminal to pause, which can take minutes. If a call hits the bridge's own
+timeout or loses its connection to `hc` after it was sent, the error says the
+outcome is unknown, and the bridge doesn't resend it. When `hc` reports a lost
+or unanswered line to another machine, the action may still have happened there,
+so check before retrying. hc tracks senders, so `terminal_wait` after your
+`terminal_send` waits for that turn. The bridge's sender name is
+`herdr-mcp:<pid>` or, for `stdio` inside a terminal of the same core, that
+terminal's ID. `terminal_wait` with `children` needs a `terminal` unless the
+bridge is `stdio` inside a terminal of the same core. All clients of one `serve`
+share a name, so one client's wait can use up the turn another client's send
+started.
+
+**Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
+machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are
+refused. To reach another machine, use a tool's `on` argument or a terminal
+address such as `box/t7`.
 
 ## Streamable HTTP protocol support
 
@@ -495,10 +546,12 @@ Common configuration:
 
 | Flag | Environment | Default |
 | --- | --- | --- |
+| `--backend` (`serve`, `stdio`) | none | `herdr` |
 | `--socket` | `HERDR_SOCKET_PATH` | default Herdr session socket |
 | `--herdr-bin` | `HERDR_BIN` | `herdr` |
 | `--allow-methods` | `HERDR_MCP_ALLOW_METHODS` | all methods |
 | `--deny-methods` | `HERDR_MCP_DENY_METHODS` | internal reporting, graphics, and `events.subscribe` |
+| environment only (`--backend hc`) | `HERDR_MCP_HC_ENABLE_METHODS` | unset |
 | `--listen` | `HERDR_MCP_LISTEN` | `127.0.0.1:8091` |
 | `--require-auth` | none (generated authenticated service invariant) | `false` |
 | `--allow-private` | `HERDR_MCP_ALLOW_PRIVATE` | `false` |
