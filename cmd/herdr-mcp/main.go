@@ -39,7 +39,7 @@ Address terminals by ID (t7), name, or machine/t7 on another machine.
 
 To delegate, call terminal_run without wait, keep working, then call terminal_wait instead of polling. If it times out, wait again; if an agent's status is null, hc can't see its turns, so read its screen. With children, terminal_wait covers one parent; if yours have no parent, wait on each.
 
-To give an agent its first task, call terminal_run with task and without wait. argv is the agent or a template (templates_list); for a template on another machine, put the task in argv after its name instead. Then check first_message.sent:
+To give an agent its first task, call terminal_run with task and without wait. argv is the agent or a template (templates_list); for a template with on, put the task in argv after its name instead. Then check first_message.sent:
 - true: it was typed, so don't send it again. Call terminal_wait; if started is false, check the screen too, because the wait can end before the task begins.
 - false: it was not typed. Read the screen, and use terminal_send once the agent is ready.
 - null: it may have been typed. Read the screen, and send it only if it isn't there.

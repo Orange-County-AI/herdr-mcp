@@ -36,12 +36,10 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 			Templates []struct{ Name, Error string }
 		}
 		raw, err := c.Call(ctx, "templates.list", json.RawMessage(`{}`))
-		if err == nil {
-			err = json.Unmarshal(raw, &list)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("nothing was started: %w", err)
 		}
+		_ = json.Unmarshal(raw, &list)
 		for _, t := range list.Templates {
 			if t.Name == argv[0] && t.Error == "" {
 				args["argv"], _ = json.Marshal(append(argv, task))
@@ -50,7 +48,7 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 		}
 	}
 	if string(args["wait"]) == "true" {
-		return nil, errors.New("nothing was started: with task, wait works only for a template on this machine; retry without wait, then call terminal_wait")
+		return nil, errors.New("nothing was started: with task, wait works only for a template without on; retry without wait, then call terminal_wait")
 	}
 	raw, err := run()
 	if err != nil {
@@ -77,8 +75,6 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 		} else {
 			first = notTyped(reason + "; read the screen, then send the task with terminal_send")
 		}
-	case address == "":
-		first = notTyped("hc returned no address to send the task to")
 	default:
 		first = c.firstMessage(ctx, address, task, deadline)
 	}
@@ -111,7 +107,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string, deadlin
 	params, _ := json.Marshal(map[string]string{"terminal": address, "text": task, "if": "idle"})
 	raw, err := c.Call(ctx, "terminal.send", params)
 	var api *herdr.APIError
-	if errors.As(err, &api) && strings.Contains(api.Message, "is still starting: its output has not settled") && strings.HasPrefix(api.Hint, "nothing was typed") {
+	if errors.As(err, &api) && strings.Contains(api.Message, "is still starting: its output has not settled") {
 		raw, err = c.Call(ctx, "terminal.send", params)
 	}
 	if err != nil {
@@ -121,9 +117,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string, deadlin
 		Started *bool
 		Turn    uint64
 	}
-	if err := json.Unmarshal(raw, &send); err != nil {
-		return sendFailure(err)
-	}
+	_ = json.Unmarshal(raw, &send)
 	return map[string]any{"sent": true, "started": send.Started, "turn": send.Turn}
 }
 
@@ -137,12 +131,10 @@ func (c *Client) awaitReady(ctx context.Context, address string, readyTimeout ti
 		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
 		var wait struct{ Reason, Status string }
 		raw, err := c.Call(ctx, "terminal.wait", params)
-		if err == nil {
-			err = json.Unmarshal(raw, &wait)
-		}
 		if err != nil {
 			return notTyped("the readiness wait failed, so the task was not typed: " + taskReason(err))
 		}
+		_ = json.Unmarshal(raw, &wait)
 		if wait.Reason == "message" {
 			continue
 		}
@@ -152,7 +144,7 @@ func (c *Client) awaitReady(ctx context.Context, address string, readyTimeout ti
 		if wait.Status == "" {
 			wait.Status = "null"
 		}
-		return notTyped(fmt.Sprintf("the agent did not report ready: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
+		return notTyped(fmt.Sprintf("the agent did not report idle: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
 	}
 }
 
