@@ -27,8 +27,9 @@ type Config struct {
 	MachineTimeout time.Duration
 }
 
-// LoadConfig follows hc's own rules (paths.rs), so the bridge reaches the core
-// that `hc` in the same environment would.
+// LoadConfig follows hc's socket rules (paths.rs) but checks only the keys it
+// reads. hc ignores the whole file for a bad value in any other, so `hc` in a
+// shell can then reach a different core than this socket.
 func LoadConfig() (Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

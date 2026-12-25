@@ -211,9 +211,10 @@ and `machine.rm`. Setting `--deny-methods` or `HERDR_MCP_DENY_METHODS`
 `server_stop`. Streams and piecewise uploads (`events.subscribe`,
 `terminal.attach`, `terminal.put_*`) are never offered.
 
-**Which core.** `hc` must be on `PATH`. `HC_SOCKET` and `HC_SESSION` select the
-core as they do for `hc`; `--socket` is refused. Starting the bridge runs
-`hc schema`, which starts a core if none is running. If that fails, so does
+**Which core.** `hc` must be on `PATH`. The bridge picks the socket from
+`HC_SOCKET`, else `socket` in hc's config (even if `hc` rejects the rest of that
+file), else `HC_SESSION`. Starting the bridge runs `hc schema` on that socket,
+which starts a core if none is running. If that fails, so does
 startup: there is no cached schema and no fallback to classic Herdr. Restart the
 bridge after updating `hc` to pick up new methods.
 
@@ -226,8 +227,9 @@ bridge doesn't resend it. hc tracks senders, so `terminal_wait` after your
 terminal's ID. All clients of one `serve` share a name.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
-machine routing and schema refresh. To reach another machine, use a tool's `on`
-argument or a terminal address such as `box/t7`.
+machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are
+refused. To reach another machine, use a tool's `on` argument or a terminal
+address such as `box/t7`.
 
 ## Streamable HTTP protocol support
 

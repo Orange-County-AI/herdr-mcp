@@ -318,6 +318,17 @@ func addBackendFlag(flags *flag.FlagSet, common *commonFlags) {
 	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to use: herdr, or hc (herdr-core; runs hc from PATH and has its own default for --deny-methods)")
 }
 
+// classicFlags shape only the classic backend. Each value says what hc has
+// instead, if anything.
+var classicFlags = map[string]string{
+	"socket":              "; set HC_SOCKET instead",
+	"herdr-bin":           "; put hc on PATH instead",
+	"machines":            "",
+	"machine-idle":        "",
+	"schema-refresh":      "",
+	"experimental-events": "",
+}
+
 // selectBackend applies what --backend hc changes about the common flags.
 func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 	switch common.backend {
@@ -328,12 +339,15 @@ func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 		return fmt.Errorf("--backend must be herdr or hc, not %q", common.backend)
 	}
 	explicit := map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	if explicit["socket"] {
-		return errors.New("--backend hc does not use --socket; set HC_SOCKET instead")
-	}
-	if common.experimentalEvents {
-		return errors.New("--experimental-events works only with --backend herdr; remove it to use hc")
+	var refused error
+	flags.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+		if instead, classic := classicFlags[f.Name]; classic {
+			refused = fmt.Errorf("--backend hc does not use --%s%s", f.Name, instead)
+		}
+	})
+	if refused != nil {
+		return refused
 	}
 	if _, set := os.LookupEnv("HERDR_MCP_DENY_METHODS"); !set && !explicit["deny-methods"] {
 		common.denyMethods = hc.DefaultDenyMethods
@@ -348,12 +362,15 @@ func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 func loadHC(ctx context.Context, flags commonFlags) (*herdr.Schema, herdr.Backend, error) {
 	ctx, cancel := context.WithTimeout(ctx, schemaLoadBudget)
 	defer cancel()
-	// The schema comes first: hc refuses a bad HC_SESSION there.
-	schema, takesCaller, err := hc.LoadSchema(ctx, "hc")
+	config, err := hc.LoadConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	config, err := hc.LoadConfig()
+	// `hc schema` asks, and may start, a core: name the one the calls go to.
+	if err := os.Setenv("HC_SOCKET", config.Socket); err != nil {
+		return nil, nil, fmt.Errorf("set HC_SOCKET: %w", err)
+	}
+	schema, takesCaller, err := hc.LoadSchema(ctx, "hc")
 	if err != nil {
 		return nil, nil, err
 	}

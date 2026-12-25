@@ -32,7 +32,7 @@ func hcEnvironment(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\n[ \"$*\" = schema ] || exit 1\ncat '" + fixture + "'\n"
+	script := "#!/bin/sh\n[ \"$*\" = schema ] || exit 1\necho \"$HC_SOCKET\" > '" + root + "/schema-socket'\ncat '" + fixture + "'\n"
 	if err := os.WriteFile(filepath.Join(root, "hc"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -241,13 +241,51 @@ func TestBackendHCRefusesWhatItCannotDo(t *testing.T) {
 	hcEnvironment(t)
 	for want, arguments := range map[string][]string{
 		"--backend must be herdr or hc": {"--backend", "tmux"},
-		"set HC_SOCKET":                 {"--backend", "hc", "--socket", "/tmp/x.sock"},
+		"--socket; set HC_SOCKET":       {"--backend", "hc", "--socket", "/tmp/x.sock"},
+		"--herdr-bin; put hc on PATH":   {"--backend", "hc", "--herdr-bin", "herdr"},
+		"does not use --machines":       {"--backend", "hc", "--machines=false"},
+		"does not use --machine-idle":   {"--backend", "hc", "--machine-idle", "1m"},
+		"does not use --schema-refresh": {"--backend", "hc", "--schema-refresh", "0"},
 		"--experimental-events":         {"--backend", "hc", "--experimental-events"},
 	} {
 		if err := runStdio(arguments); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("%v: error = %v, want %q", arguments, err, want)
+			t.Errorf("%v: error = %v, want %q", arguments, err, want)
 		}
 	}
+}
+
+// hc drops its whole config file for one bad value the bridge never reads, so
+// `hc schema` has to be asked on the socket the bridge calls.
+func TestBackendHCAsksHCSchemaOnItsOwnSocket(t *testing.T) {
+	root := hcEnvironment(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	check := func(socket string) {
+		t.Helper()
+		os.Unsetenv("HC_SOCKET") // hcEnvironment restores it
+		bundle, err := buildRuntime(ctx, commonFlags{backend: "hc"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked, err := os.ReadFile(filepath.Join(root, "schema-socket"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(asked)); got != socket || bundle.Client.Socket() != socket {
+			t.Fatalf("schema asked %q, calls go to %q, want %q", got, bundle.Client.Socket(), socket)
+		}
+	}
+	check(filepath.Join(root, "herdr-core", "default.sock"))
+
+	other := filepath.Join(root, "other.sock")
+	if err := os.MkdirAll(filepath.Join(root, "herdr-core"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("socket = %q\nshell = \"sh\"\n", other)
+	if err := os.WriteFile(filepath.Join(root, "herdr-core", "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(other)
 }
 
 func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
