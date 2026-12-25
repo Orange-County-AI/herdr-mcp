@@ -209,6 +209,11 @@ file), else `HC_SESSION`. Starting the bridge runs `hc schema` (with `HC_SOCKET`
 set to a socket from the config), which starts a core if none is running. If that
 fails, so does startup: there is no cached schema and no fallback to classic
 Herdr. Restart the bridge after updating `hc` to pick up new methods.
+If a different core later answers at that socket (hc's state was wiped, or a
+core with other state started there), `t7` may be another terminal. The bridge
+then refuses every `terminal_*` call, sending nothing, until you restart it or
+the first core answers again. A restarted bridge doesn't remember the earlier
+core, so look up terminal IDs again. Restarting or updating the same core is fine.
 
 **Calls.** `terminal_send` and `terminal_keys` wait for a person typing in that
 terminal to pause, which can take minutes. If a call hits the bridge's own

@@ -201,6 +201,50 @@ func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
 	}
 }
 
+func TestChangedCoreRefusesTerminalCalls(t *testing.T) {
+	var changed atomic.Bool
+	fake := fakeCore(t, func(method string) string {
+		if method != "hello" {
+			return done
+		}
+		if changed.Load() {
+			return `"result":{"generation":1,"core":{"id":"B"}}`
+		}
+		return `"result":{"generation":1,"core":{"id":"A"}}`
+	})
+	ctx := t.Context()
+	c := client(t, fake.socket)
+	queue := herdr.NewQueue(ctx, c, 1)
+	if _, _, err := c.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	changed.Store(true)
+	send := json.RawMessage(`{"terminal":"t7","text":"hello"}`)
+	want := fmt.Sprintf("nothing was sent: a different hc core now answers at %s, so IDs like t7 may mean other terminals. Ask your user to restart herdr-mcp, and don't reuse terminal IDs from before", fake.socket)
+	if _, err := queue.Call(ctx, "terminal.send", send); err == nil || err.Error() != want {
+		t.Fatalf("error = %v, requests = %v", err, fake.requests())
+	}
+	if _, err := queue.Call(ctx, "terminal.list", nil); err == nil || err.Error() != want {
+		t.Fatalf("terminal.list: %v", err)
+	}
+	if _, err := queue.Call(ctx, "server.status", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	changed.Store(false)
+	if _, err := queue.Call(ctx, "terminal.send", send); err != nil {
+		t.Fatal(err)
+	}
+	requests := []string{"1:hello", "2:hello", "3:hello", "4:hello", "4:server.status", "5:hello", "6:hello", "6:terminal.send"}
+	if got := fake.requests(); !slices.Equal(got, requests) {
+		t.Fatalf("requests = %v", got)
+	}
+}
+
 func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
 	release := make(chan struct{})
 	waiting := make(chan struct{})
@@ -407,6 +451,7 @@ func TestTaskOutcomes(t *testing.T) {
 		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable","hint":"it may have happened there; check, then retry"}}`, "null", 1},
 		{"registry", idle, `"error":{"message":"registry persistence timed out","data":{"kind":"unavailable"}}`, "null", 1},
 		{"send dropped", idle, "", "null", 1},
+		{"core changed after idle", idle, "", "false", 0},
 		{"gone", idle, "", "false", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -414,6 +459,12 @@ func TestTaskOutcomes(t *testing.T) {
 			fake := fakeCore(t, func(method string) string {
 				switch method {
 				case "hello":
+					if tt.name == "core changed after idle" {
+						if waits.Load() > 0 {
+							return `"result":{"generation":1,"core":{"id":"B"}}`
+						}
+						return `"result":{"generation":1,"core":{"id":"A"}}`
+					}
 					if connections.Add(1) == 3 && tt.name == "gone" {
 						return ""
 					}
