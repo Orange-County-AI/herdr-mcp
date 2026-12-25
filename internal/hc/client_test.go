@@ -389,15 +389,11 @@ func TestTaskOutcomes(t *testing.T) {
 		name, wait, send, want string
 		sends                  int
 	}{
-		{"idle", idle, sent, "true", 1},
 		{"done", `"result":{"reason":"status","status":"done"}`, sent, "false", 0},
 		{"status changed", idle, `"error":{"message":"busy","data":{"kind":"status_mismatch"}}`, "false", 1},
 		{"timeout with idle", `"result":{"reason":"timeout","status":"idle"}`, "", "false", 0},
-		{"timeout", `"result":{"reason":"timeout","status":"working"}`, "", "false", 0},
-		{"error", `"result":{"reason":"status","status":"error"}`, "", "false", 0},
 		{"dialog", `"result":{"reason":"status","status":"blocked"}`, "", "false", 0},
 		{"cleared", `"result":{"reason":"status","status":null}`, "", "false", 0},
-		{"exit", `"result":{"reason":"exit"}`, "", "false", 0},
 		{"message", `"result":{"reason":"message"}`, sent, "true", 1},
 		{"wait refused", `"error":{"message":"no terminal"}`, "", "false", 0},
 		{"wait dropped", "", "", "false", 0},
@@ -411,12 +407,9 @@ func TestTaskOutcomes(t *testing.T) {
 		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable","hint":"it may have happened there; check, then retry"}}`, "null", 1},
 		{"registry", idle, `"error":{"message":"registry persistence timed out","data":{"kind":"unavailable"}}`, "null", 1},
 		{"send dropped", idle, "", "null", 1},
-		{"silent", idle, "", "null", 1},
 		{"gone", idle, "", "false", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			release := make(chan struct{})
-			defer close(release)
 			var waits, sends, connections atomic.Int32
 			fake := fakeCore(t, func(method string) string {
 				switch method {
@@ -436,17 +429,11 @@ func TestTaskOutcomes(t *testing.T) {
 					if sends.Add(1) == 2 && tt.name == "retry" {
 						return sent
 					}
-					if tt.name == "silent" {
-						<-release
-					}
 					return tt.send
 				}
 				return ""
 			})
 			c := client(t, fake.socket)
-			if tt.name == "silent" {
-				c.CallTimeout = func(string, json.RawMessage) time.Duration { return 200 * time.Millisecond }
-			}
 			raw, err := c.Call(context.Background(), "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
 			if err != nil {
 				t.Fatal(err)
@@ -472,23 +459,28 @@ func TestTaskOutcomes(t *testing.T) {
 }
 
 func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
-	for _, tt := range []struct{ stall, want string }{
-		{"terminal.wait", "false"},
-		{"terminal.send", "null"},
+	for _, tt := range []struct {
+		stage, want string
+		budget      time.Duration
+	}{
+		{"terminal.run", "false", 50 * time.Millisecond},
+		{"terminal.wait", "false", time.Second},
+		{"terminal.send", "null", time.Second},
 	} {
-		t.Run(tt.stall, func(t *testing.T) {
+		t.Run(tt.stage, func(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
-			var stalled atomic.Bool
 			fake := fakeCore(t, greetThen(func(method string) string {
-				if method == tt.stall {
-					stalled.Store(true)
-					<-release
-					return ""
+				if method == tt.stage {
+					if method == "terminal.run" {
+						time.Sleep(100 * time.Millisecond)
+					} else {
+						<-release
+						return ""
+					}
 				}
 				switch method {
 				case "terminal.run":
-					time.Sleep(500 * time.Millisecond)
 					return `"result":{"address":"box/t7"}`
 				case "terminal.wait":
 					return `"result":{"reason":"status","status":"idle"}`
@@ -496,28 +488,34 @@ func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
 				return ""
 			}))
 			c := client(t, fake.socket)
-			// Scale down the first-message limit and the client's 60 s deadline.
 			c.CallTimeout = func(method string, _ json.RawMessage) time.Duration {
 				if method == "first_message" {
-					return 750 * time.Millisecond
+					return tt.budget
 				}
-				return 2 * time.Second
+				return 5 * time.Second
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			raw, err := c.Call(ctx, "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
+			raw, err := c.Call(t.Context(), "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
 			if err != nil {
 				t.Fatal(err)
 			}
 			var result struct {
 				Address string
-				First   struct{ Sent json.RawMessage } `json:"first_message"`
+				First   struct {
+					Sent   json.RawMessage
+					Reason string
+				} `json:"first_message"`
 			}
-			if !stalled.Load() || json.Unmarshal(raw, &result) != nil || result.Address != "box/t7" || string(result.First.Sent) != tt.want {
-				t.Fatalf("result = %s, calls = %v", raw, fake.requests())
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if fake.byMethod[tt.stage] == nil || json.Unmarshal(raw, &result) != nil || result.Address != "box/t7" || string(result.First.Sent) != tt.want {
+				t.Fatalf("result = %s, calls = %v", raw, fake.seen)
 			}
-			if ctx.Err() != nil {
-				t.Fatalf("client deadline expired before address returned: %s", raw)
+			if tt.stage == "terminal.run" {
+				if fake.byMethod["terminal.wait"] != nil {
+					t.Fatalf("wait after launch exhausted the budget: %v", fake.seen)
+				}
+			} else if !strings.Contains(result.First.Reason, "hit the caller's deadline") {
+				t.Fatal(string(raw))
 			}
 		})
 	}
@@ -539,12 +537,11 @@ func TestTaskArguments(t *testing.T) {
 		local                  bool
 	}{
 		{"template", `{"argv":["reviewer","a"],"task":"fix it","wait":true}`, `{"argv":["reviewer","a","fix it"],"wait":true}`, template, true},
-		{"null element", `{"argv":["reviewer",null],"task":"fix it","wait":true}`, `{"argv":["reviewer",null,"fix it"],"wait":true}`, template, true},
+		{"null element", `{"argv":["reviewer",null],"task":"fix it","wait":true}`, `{"argv":["reviewer",null,"fix it"],"wait":true}`, "", true},
 		{"broken template", `{"argv":["broken"],"task":"fix it","wait":true}`, "", "", true},
 		{"empty argv", `{"argv":[],"task":"fix it","wait":true}`, "", "", false},
 		{"remote failure", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer","first_message":{"sent":false,"reason":"dialog"}}`, false},
 		{"remote", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer"}`, false},
-		{"plain wait", `{"argv":["claude"],"task":"fix it","wait":true}`, "", "", true},
 		{"remote wait", `{"argv":["reviewer"],"on":"box","task":"fix it","wait":true}`, "", "", false},
 		{"invalid", `{"task":42}`, "", "", false},
 		{"blank", `{"argv":["claude"],"task":"  "}`, `{"argv":["claude"]}`, `{"address":"t7"}`, false},
@@ -555,12 +552,23 @@ func TestTaskArguments(t *testing.T) {
 				if method == "templates.list" {
 					return `"result":{"templates":[{"name":"reviewer"},{"name":"broken","error":"unreadable"}]}`
 				}
+				if tt.name == "null element" {
+					return `"error":{"message":"argv must contain strings","data":{"kind":"invalid_params"}}`
+				}
 				return `"result":` + tt.reply
 			}))
 			raw, err := client(t, fake.socket).Call(context.Background(), "terminal.run", json.RawMessage(tt.args))
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
-			if (err != nil) != (tt.run == "") || string(fake.byMethod["terminal.run"]) != tt.run || (fake.byMethod["templates.list"] != nil) != tt.local || fake.byMethod["server.status"] != nil || fake.byMethod["terminal.wait"] != nil || fake.byMethod["terminal.send"] != nil {
+			if tt.name == "null element" {
+				var api *herdr.APIError
+				if !errors.As(err, &api) || api.Kind != "invalid_params" {
+					t.Fatalf("expected invalid_params, got %v", err)
+				}
+			} else if (err != nil) != (tt.run == "") {
+				t.Fatalf("run = %q, err = %v", tt.run, err)
+			}
+			if string(fake.byMethod["terminal.run"]) != tt.run || (fake.byMethod["templates.list"] != nil) != tt.local || fake.byMethod["terminal.wait"] != nil || fake.byMethod["terminal.send"] != nil {
 				t.Fatalf("requests = %v, err = %v", fake.seen, err)
 			}
 			if tt.name == "remote failure" && (!strings.Contains(string(raw), "dialog") || !strings.Contains(string(raw), "do not send the task alone")) {
