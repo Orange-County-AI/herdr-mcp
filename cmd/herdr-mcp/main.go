@@ -357,9 +357,13 @@ func loadHC(ctx context.Context, flags commonFlags) (*herdr.Schema, herdr.Backen
 	if err != nil {
 		return nil, nil, err
 	}
-	client := &hc.Client{Config: config, TakesCaller: takesCaller}
+	// Without a terminal the bridge is still a caller, so hc's wait after a send
+	// waits for the turn that send started.
+	client := &hc.Client{Config: config, TakesCaller: takesCaller, Caller: fmt.Sprintf("herdr-mcp:%d", os.Getpid())}
 	if flags.stdio {
-		client.Caller = hc.TerminalID(config.Socket)
+		if id := hc.TerminalID(config.Socket); id != "" {
+			client.Caller = id
+		}
 	}
 	return schema, client, nil
 }

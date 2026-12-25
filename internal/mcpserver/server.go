@@ -343,8 +343,9 @@ func (s *Server) dispatch(ctx context.Context, method string, input map[string]a
 		}
 	}
 
-	var structured map[string]any
-	if err := json.Unmarshal(result, &structured); err != nil {
+	// Only checks for an object: decoding the values would round large numbers.
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(result, &object); err != nil {
 		return errorResult(method, fmt.Errorf("Herdr returned a non-object result: %w", err))
 	}
 	content := []mcp.Content{&mcp.TextContent{Text: string(result)}}
@@ -353,7 +354,7 @@ func (s *Server) dispatch(ctx context.Context, method string, input map[string]a
 	}
 	return &mcp.CallToolResult{
 		Content:           content,
-		StructuredContent: structured,
+		StructuredContent: result,
 	}
 }
 
@@ -396,7 +397,7 @@ func annotations(method string) *mcp.ToolAnnotations {
 }
 
 func isReadOnly(method string) bool {
-	if method == "ping" || method == "session.snapshot" {
+	if method == "ping" || method == "session.snapshot" || method == "server.status" {
 		return true
 	}
 	for _, suffix := range []string{
@@ -412,7 +413,11 @@ func isReadOnly(method string) bool {
 }
 
 func isDestructive(method string) bool {
-	if method == "server.stop" || method == "server.live_handoff" {
+	switch method {
+	case "server.stop", "server.live_handoff",
+		// hc's names, matched exactly so no classic method is caught.
+		"server.restart", "file.write", "file.edit", "machine.exec", "machine.rename", "doc.set",
+		"terminal.run", "terminal.send", "terminal.keys", "terminal.interrupt", "terminal.label", "terminal.keep":
 		return true
 	}
 	for _, suffix := range []string{

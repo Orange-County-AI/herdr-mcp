@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
@@ -102,6 +103,29 @@ func TestDynamicToolBridgesToSocket(t *testing.T) {
 	request := <-requestSeen
 	if request["method"] != "pane.read" {
 		t.Fatalf("socket method = %v", request["method"])
+	}
+}
+
+type fixedResult string
+
+func (r fixedResult) Call(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(r), nil
+}
+
+func TestResultObjectReachesTheClientAsSent(t *testing.T) {
+	call := func(result string) *mcp.CallToolResult {
+		server := &Server{Client: fixedResult(result)}
+		return server.dispatch(context.Background(), "doc.get", map[string]any{"type": "object"}, nil)
+	}
+	encoded, err := json.Marshal(call(`{"id":9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"structuredContent":{"id":9007199254740993}`) {
+		t.Fatalf("result = %s", encoded)
+	}
+	if !call(`[1]`).IsError {
+		t.Fatal("a non-object result was accepted")
 	}
 }
 

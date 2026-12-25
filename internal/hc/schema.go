@@ -56,7 +56,7 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 
 	definitions := map[string]any{}
 	for name, definition := range document.Components.Schemas {
-		rewriteRefs(definition)
+		herdr.RewriteRefs(definition, componentPrefix, requestPrefix)
 		definitions[name] = definition
 	}
 	variants := []any{}
@@ -75,7 +75,7 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 				takesCaller[method.Name] = true
 				continue
 			}
-			rewriteRefs(param.Schema)
+			herdr.RewriteRefs(param.Schema, componentPrefix, requestPrefix)
 			properties[param.Name] = param.Schema
 			if param.Required {
 				required = append(required, param.Name)
@@ -106,20 +106,4 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		Digest:        fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 		Descriptions:  descriptions,
 	}, takesCaller, nil
-}
-
-func rewriteRefs(value any) {
-	switch typed := value.(type) {
-	case map[string]any:
-		if ref, ok := typed["$ref"].(string); ok && strings.HasPrefix(ref, componentPrefix) {
-			typed["$ref"] = requestPrefix + strings.TrimPrefix(ref, componentPrefix)
-		}
-		for _, child := range typed {
-			rewriteRefs(child)
-		}
-	case []any:
-		for _, child := range typed {
-			rewriteRefs(child)
-		}
-	}
 }

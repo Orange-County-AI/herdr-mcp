@@ -82,7 +82,10 @@ const (
 	done     = `"result":{}`
 )
 
-func client(socket string) *Client {
+// client keeps the config reread on each call away from the real one.
+func client(t *testing.T, socket string) *Client {
+	t.Helper()
+	isolate(t)
 	return &Client{Config: Config{Socket: socket, WaitTimeout: time.Minute, MachineTimeout: time.Second}}
 }
 
@@ -102,7 +105,7 @@ func TestEachCallSaysHelloOnItsOwnConnection(t *testing.T) {
 		}
 		return done
 	}))
-	c := client(fake.socket)
+	c := client(t, fake.socket)
 	if _, err := c.Call(context.Background(), "terminal.list", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +128,7 @@ func TestRefusedGenerationSendsNoRequest(t *testing.T) {
 		`"result":{"generation":2}`: "generation 2",
 	} {
 		fake := fakeCore(t, func(string) string { return reply })
-		queue := herdr.NewQueue(context.Background(), client(fake.socket), 1)
+		queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
 		_, err := queue.Call(context.Background(), "terminal.kill", nil)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "unknown") {
 			t.Fatalf("error = %v", err)
@@ -143,7 +146,7 @@ func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
 		}
 		return done
 	}))
-	queue := herdr.NewQueue(context.Background(), client(fake.socket), 1)
+	queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
 	_, err := queue.Call(context.Background(), "terminal.kill", nil)
 	if err == nil || !strings.HasSuffix(err.Error(), "the outcome is unknown: it may have run, so check before retrying") {
 		t.Fatalf("error = %v", err)
@@ -160,7 +163,7 @@ func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
 func TestFailureBeforeTheRequestIsUnavailable(t *testing.T) {
 	fake := fakeCore(t, func(string) string { return "" })
 	for _, socket := range []string{fake.socket, fake.socket + ".missing"} {
-		_, err := client(socket).Call(context.Background(), "terminal.kill", nil)
+		_, err := client(t, socket).Call(context.Background(), "terminal.kill", nil)
 		var unavailable *herdr.UnavailableError
 		if !errors.As(err, &unavailable) {
 			t.Fatalf("error = %v", err)
@@ -172,7 +175,7 @@ func TestExpiryIsUnknown(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	fake := fakeCore(t, greetThen(func(string) string { <-release; return done }))
-	c := client(fake.socket)
+	c := client(t, fake.socket)
 	c.CallTimeout = func(string, json.RawMessage) time.Duration { return 200 * time.Millisecond }
 	_, err := c.Call(context.Background(), "terminal.send", nil)
 	if err == nil || !strings.Contains(err.Error(), "did not answer terminal.send") || !strings.Contains(err.Error(), "outcome is unknown") {
@@ -198,7 +201,7 @@ func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
 		}
 		return done
 	}))
-	queue := herdr.NewQueue(context.Background(), client(fake.socket), 1)
+	queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
 	queue.Concurrency = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -220,8 +223,10 @@ func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
 }
 
 func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
-	c := client("")
-	c.Config.MachineTimeout = 30 * time.Second
+	root := isolate(t)
+	configure := func(content string) { writeConfig(t, filepath.Join(root, ".config"), content) }
+	configure("wait_timeout = 60\nmachine_timeout = 30\n")
+	c := &Client{Config: load(t)}
 	const base = 75 * time.Second
 	for _, test := range []struct {
 		method, params string
@@ -246,5 +251,10 @@ func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
 		if got := c.budget(test.method, json.RawMessage(test.params)); got != test.want {
 			t.Fatalf("%s %s = %s, want %s", test.method, test.params, got, test.want)
 		}
+	}
+	// hc rereads both timeouts on each call, so an edit applies without a restart.
+	configure("wait_timeout = 900\nmachine_timeout = 60\n")
+	if got, want := c.budget("terminal.wait", nil), 135*time.Second+15*time.Minute; got != want {
+		t.Fatalf("after a config change = %s, want %s", got, want)
 	}
 }

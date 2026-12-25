@@ -219,8 +219,10 @@ bridge after updating `hc` to pick up new methods.
 **Calls.** hc holds `terminal_send` and `terminal_keys` while a person is typing,
 so they can take minutes. If a call times out or loses its connection, the error
 says the outcome is unknown; the bridge never resends it, and the next call
-reconnects. Under `stdio`, methods that take a `caller` get the `hc` terminal the
-bridge runs in, if it belongs to that core; `serve` sends none.
+reconnects. Methods that take a `caller` get `herdr-mcp:<pid>`, so a wait after a
+send waits for the turn it started. Under `stdio`, they get the `hc` terminal the
+bridge runs in instead, if it belongs to that core. `serve` never reads
+`HC_TERMINAL_ID`, and all its clients share one caller.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
 machine routing and schema refresh. For another machine, use hc's own `on`

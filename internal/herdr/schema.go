@@ -139,10 +139,10 @@ func (s *Schema) Methods(allow, deny []string) ([]MethodDefinition, error) {
 			if err != nil {
 				return nil, fmt.Errorf("method %q definition %q: %w", method, name, err)
 			}
-			rewriteRequestRefs(copy)
+			RewriteRefs(copy, requestDefinitionPrefix, "#/$defs/")
 			standaloneDefs[name] = copy
 		}
-		rewriteRequestRefs(input)
+		RewriteRefs(input, requestDefinitionPrefix, "#/$defs/")
 		inlineEnumReferences(input, standaloneDefs)
 		standaloneDefs = referencedDefinitions(input, standaloneDefs)
 		if len(standaloneDefs) > 0 {
@@ -226,21 +226,23 @@ func requestReferences(value any) []string {
 	return refs
 }
 
-func rewriteRequestRefs(value any) {
+// RewriteRefs moves, in place, every $ref under the from prefix to the to
+// prefix.
+func RewriteRefs(value any, from, to string) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
 			if key == "$ref" {
-				if ref, ok := child.(string); ok && strings.HasPrefix(ref, requestDefinitionPrefix) {
-					typed[key] = "#/$defs/" + strings.TrimPrefix(ref, requestDefinitionPrefix)
+				if ref, ok := child.(string); ok && strings.HasPrefix(ref, from) {
+					typed[key] = to + strings.TrimPrefix(ref, from)
 					continue
 				}
 			}
-			rewriteRequestRefs(child)
+			RewriteRefs(child, from, to)
 		}
 	case []any:
 		for _, child := range typed {
-			rewriteRequestRefs(child)
+			RewriteRefs(child, from, to)
 		}
 	}
 }

@@ -70,6 +70,12 @@ func TestLoadConfigFollowsHCSocketRules(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
 	writeConfig(t, filepath.Join(root, "xdg"), "socket = \"/broken.sock\"\nnot toml")
 	want(filepath.Join(root, "runtime", "herdr-core", "work.sock"))
+	// hc's keys are case-sensitive, so it ignores these.
+	writeConfig(t, filepath.Join(root, "xdg"), "SOCKET = \"/other.sock\"\nWait_Timeout = 1\nMACHINE_TIMEOUT = 1\n")
+	want(filepath.Join(root, "runtime", "herdr-core", "work.sock"))
+	if config := load(t); config.WaitTimeout != 180*time.Second || config.MachineTimeout != 30*time.Second {
+		t.Fatalf("miscased keys were read: %+v", config)
+	}
 	writeConfig(t, filepath.Join(root, "xdg"), `socket = "/from/xdg.sock"`)
 	want("/from/xdg.sock")
 	t.Setenv("HC_SOCKET", "/from/env.sock")

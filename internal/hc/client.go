@@ -16,8 +16,9 @@ import (
 // generation is the hc protocol this client speaks.
 const generation = 1
 
-// personBudget covers a call that types: hc holds it while a person is typing,
-// with no limit of its own.
+// personBudget covers a call hc puts no total limit on: one that types is held
+// while a person is typing, and a terminal.put to another machine goes in
+// pieces, each bounded (remote/put.rs).
 const personBudget = 15 * time.Minute
 
 // Client makes one JSON-RPC call per connection: hc answers a plain connection
@@ -183,14 +184,19 @@ func (c *Client) budget(method string, params json.RawMessage) time.Duration {
 		return fallback
 	}
 
-	budget := 2*c.Config.MachineTimeout + 15*time.Second
+	// hc rereads its timeouts on each call. The socket stays the startup one.
+	config, err := LoadConfig()
+	if err != nil {
+		config = c.Config
+	}
+	budget := 2*config.MachineTimeout + 15*time.Second
 	switch method {
 	case "terminal.send", "terminal.keys", "terminal.put", "terminal.run":
 		budget += personBudget
 	}
 	switch {
 	case method == "terminal.wait", given.Wait && (method == "terminal.run" || method == "terminal.send"):
-		budget += timeout(c.Config.WaitTimeout)
+		budget += timeout(config.WaitTimeout)
 	case method == "machine.exec":
 		budget += timeout(60 * time.Second)
 	case method == "terminal.interrupt":

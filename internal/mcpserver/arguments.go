@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -16,7 +17,10 @@ var argumentAliases = map[string]map[string]string{
 func normalizeArguments(method string, input map[string]any, raw json.RawMessage) (json.RawMessage, []string, error) {
 	arguments := map[string]any{}
 	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &arguments); err != nil {
+		// UseNumber re-encodes a large integer as it arrived.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&arguments); err != nil {
 			return nil, nil, fmt.Errorf("arguments must be a JSON object: %w", err)
 		}
 	}
@@ -85,6 +89,10 @@ func validateArgumentValue(name string, schema map[string]any, value any, root m
 		return err
 	}
 	if enum, ok := resolved["enum"].([]any); ok {
+		// The schema's numbers are float64, the arguments' json.Number.
+		if number, ok := value.(json.Number); ok {
+			value, _ = number.Float64()
+		}
 		for _, allowed := range enum {
 			if value == allowed {
 				return nil

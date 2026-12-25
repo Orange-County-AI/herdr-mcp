@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,12 +127,23 @@ func TestStdioBackendHC(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := map[string]bool{}
+	var destructive []string
 	for _, tool := range tools.Tools {
 		names[tool.Name] = true
-		destructive := tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint
-		if want := tool.Name == "terminal_kill" || tool.Name == "terminal_rm"; destructive != want {
-			t.Fatalf("%s destructive = %v", tool.Name, destructive)
+		if hint := tool.Annotations.DestructiveHint; hint != nil && *hint {
+			destructive = append(destructive, tool.Name)
 		}
+		if tool.Name == "server_status" && !tool.Annotations.ReadOnlyHint {
+			t.Errorf("server_status is not read-only")
+		}
+	}
+	slices.Sort(destructive)
+	want := []string{
+		"doc_set", "file_write", "machine_exec", "terminal_interrupt", "terminal_keys",
+		"terminal_kill", "terminal_rm", "terminal_run", "terminal_send",
+	}
+	if !slices.Equal(destructive, want) {
+		t.Errorf("destructive = %v", destructive)
 	}
 	if got := session.InitializeResult().Instructions; got != hcInstructions {
 		t.Fatalf("instructions = %q", got)
@@ -185,9 +197,9 @@ func TestStdioBackendHC(t *testing.T) {
 	}
 }
 
-// serve builds the same runtime without stdio's identity, and an operator's
-// deny list replaces hc's.
-func TestServeBackendHCSendsNoCallerAndHonoursItsPolicy(t *testing.T) {
+// serve builds the same runtime without stdio's identity, so it is its own
+// caller, and an operator's deny list replaces hc's.
+func TestServeBackendHCSendsItsOwnCallerAndHonoursItsPolicy(t *testing.T) {
 	root := hcEnvironment(t)
 	requests := fakeCore(t, filepath.Join(root, "hc.sock"))
 	t.Setenv("HC_TERMINAL_ID", "t3")
@@ -220,8 +232,8 @@ func TestServeBackendHCSendsNoCallerAndHonoursItsPolicy(t *testing.T) {
 	if _, err := bundle.Queue.Call(ctx, "terminal.send", json.RawMessage(`{"terminal":"t7","text":"hi"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if params := (<-requests)["params"].(map[string]any); params["caller"] != nil {
-		t.Fatalf("serve sent a caller: %v", params)
+	if params := (<-requests)["params"].(map[string]any); params["caller"] != fmt.Sprintf("herdr-mcp:%d", os.Getpid()) {
+		t.Fatalf("serve caller: %v", params)
 	}
 }
 

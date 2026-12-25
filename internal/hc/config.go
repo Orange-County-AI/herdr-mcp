@@ -35,12 +35,21 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("resolve home directory: %w", err)
 	}
 	var file struct {
-		Socket         string   `toml:"socket"`
-		WaitTimeout    *float64 `toml:"wait_timeout"`
-		MachineTimeout *float64 `toml:"machine_timeout"`
+		Socket         string
+		WaitTimeout    *float64
+		MachineTimeout *float64
 	}
 	path := filepath.Join(envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "herdr-core", "config.toml")
-	if _, err := toml.DecodeFile(path, &file); err != nil {
+	// Keys are looked up exactly, as hc does: decoding into a struct would
+	// also accept SOCKET, which hc ignores.
+	var keys map[string]toml.Primitive
+	metadata, err := toml.DecodeFile(path, &keys)
+	for name, field := range map[string]any{"socket": &file.Socket, "wait_timeout": &file.WaitTimeout, "machine_timeout": &file.MachineTimeout} {
+		if value, set := keys[name]; set && err == nil {
+			err = metadata.PrimitiveDecode(value, field)
+		}
+	}
+	if err != nil {
 		// A missing or broken config is ignored, as hc ignores it here.
 		file.Socket, file.WaitTimeout, file.MachineTimeout = "", nil, nil
 	}
