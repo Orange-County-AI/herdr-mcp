@@ -84,13 +84,13 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 			}
 			switch {
 			case method.Name == "machine.exec" && param.Name == "input":
-				param.Schema = map[string]any{"type": []string{"string", "null"}, "description": "Text for its stdin, at most 8 MB. Without it, stdin is closed."}
+				param.Schema = map[string]any{"type": []string{"string", "null"}, "description": "Text for its stdin. Without it, stdin is closed."}
 			case method.Name == "file.write" && param.Name == "data":
 				param.Name = "text"
-				param.Schema = map[string]any{"type": "string", "description": "The whole new content, as text, at most 8 MB."}
+				param.Schema = map[string]any{"type": "string", "description": "The whole new content, as text."}
 			case method.Name == "terminal.put" && param.Name == "data":
-				properties["text"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a text file, at most 8 MB. Give exactly one of text or base64."}
-				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a binary file, as base64 without line breaks, at most 8 MB decoded. Give exactly one of text or base64."}
+				properties["text"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a text file. Give exactly one of text or base64."}
+				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a binary file, as base64 without line breaks. Give exactly one of text or base64."}
 				continue
 			}
 			herdr.RewriteRefs(param.Schema, componentPrefix, requestPrefix)

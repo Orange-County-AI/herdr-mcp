@@ -120,8 +120,12 @@ func Readable(method string, result json.RawMessage) []string {
 		return []string{read.Text}
 	}
 	note := "[incomplete: output may be missing]"
-	if read.Why != "" {
+	switch read.Why {
+	case "":
+	case "working", "blocked", "error":
 		note = fmt.Sprintf("[incomplete: only the screen, no history, because its status is %s; read again once that changes]", read.Why)
+	default:
+		note = fmt.Sprintf("[incomplete: output may be missing (%s)]", read.Why)
 	}
 	return []string{read.Text, note}
 }

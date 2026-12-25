@@ -329,6 +329,7 @@ func TestReadable(t *testing.T) {
 	}{
 		{"terminal.read", `{"text":"done\n","complete":true}`, []string{"done\n"}},
 		{"terminal.read", `{"text":"wait","complete":false,"why":"blocked"}`, []string{"wait", "[incomplete: only the screen, no history, because its status is blocked; read again once that changes]"}},
+		{"terminal.read", `{"text":"wait","complete":false,"why":"gap"}`, []string{"wait", "[incomplete: output may be missing (gap)]"}},
 		{"terminal.read", `{"text":"","complete":false}`, []string{"", "[incomplete: output may be missing]"}},
 		{"file.read", `{"first":1,"last":2,"lines":200,"text":"one\ntwo\n"}`, []string{"[lines 1-2 of 200]\none\ntwo\n"}},
 		{"file.read", `{"text":"","first":1,"last":0,"lines":0}`, []string{"[lines 1-0 of 0]\n"}},
