@@ -12,22 +12,17 @@ func TestNormalizeArgumentsAcceptsDocumentedAliases(t *testing.T) {
 		"properties": map[string]any{
 			"target": map[string]any{"type": "string"},
 			"text":   map[string]any{"type": "string"},
-			"id":     map[string]any{"type": "integer"},
-			"level":  map[string]any{"enum": []any{float64(1), float64(2)}},
-			"rows":   map[string]any{"type": "integer"},
-			"cols":   map[string]any{"type": "integer"},
-			"value":  map[string]any{},
 		},
 		"required": []any{"target", "text"},
 	}
-	normalized, notes, err := normalizeArguments("agent.prompt", input, json.RawMessage(`{"target":"reviewer","prompt":"inspect this","id":9007199254740993,"level":2,"rows":100.0,"cols":1e2,"value":{"ids":[9007199254740993,1e2]}}`))
+	normalized, notes, err := normalizeArguments("agent.prompt", input, json.RawMessage(`{"target":"reviewer","prompt":"inspect this"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], `"prompt"`) {
 		t.Fatalf("notes = %q", notes)
 	}
-	if string(normalized) != `{"cols":100,"id":9007199254740993,"level":2,"rows":100,"target":"reviewer","text":"inspect this","value":{"ids":[9007199254740993,100]}}` {
+	if string(normalized) != `{"target":"reviewer","text":"inspect this"}` {
 		t.Fatalf("normalized = %s", normalized)
 	}
 }

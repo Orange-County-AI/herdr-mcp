@@ -81,9 +81,9 @@ func (c *Client) connect(ctx context.Context, deadline time.Time) (net.Conn, str
 	if err != nil {
 		return nil, "", err
 	}
-	if earlier, ok := ctx.Deadline(); ok && earlier.Before(deadline) {
-		deadline = earlier
-	}
+	// The context's deadline stays off the socket: a read can time out before
+	// ctx.Err is set and report a budget that never elapsed. hello and Call close
+	// the connection when the context ends.
 	version, err := c.hello(ctx, conn, deadline)
 	if err != nil {
 		_ = conn.Close()

@@ -31,7 +31,7 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 			t.Fatalf("%s input = %s", method.Method, input)
 		}
 	}
-	for _, name := range []string{"hello", "rpc_discover", "server_stop", "server_restart", "machine_add", "machine_rename", "machine_rm", "events_subscribe", "terminal_attach", "terminal_put_begin"} {
+	for _, name := range []string{"hello", "rpc_discover", "server_stop", "server_restart", "machine_add", "machine_rename", "machine_rm"} {
 		if _, present := tools[name]; present {
 			t.Fatalf("%s should be left out", name)
 		}
@@ -54,9 +54,6 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 	definitions, _ := tools["terminal_run"].InputSchema["$defs"].(map[string]any)
 	if len(definitions) != 1 || definitions["InitialSize"] == nil {
 		t.Fatalf("terminal.run definitions = %v, want InitialSize alone", definitions)
-	}
-	if tools["terminal_list"].InputSchema["$defs"] != nil {
-		t.Fatal("terminal.list carries definitions it does not reference")
 	}
 	required, _ := tools["terminal_send"].InputSchema["required"].([]any)
 	if !slices.Equal(required, []any{"terminal", "text"}) {

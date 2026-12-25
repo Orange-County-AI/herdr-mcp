@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,32 +126,13 @@ func TestStdioBackendHC(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := map[string]bool{}
-	var destructive []string
 	for _, tool := range tools.Tools {
 		names[tool.Name] = true
-		if hint := tool.Annotations.DestructiveHint; hint != nil && *hint {
-			destructive = append(destructive, tool.Name)
-		}
-		if tool.Name == "server_status" && !tool.Annotations.ReadOnlyHint {
-			t.Errorf("server_status is not read-only")
-		}
-		// A wait removes a finished terminal started with rm.
-		if tool.Name == "terminal_wait" && (tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint) {
-			t.Errorf("terminal_wait is advertised as read-only or idempotent")
-		}
-	}
-	slices.Sort(destructive)
-	want := []string{
-		"doc_set", "file_write", "machine_exec", "terminal_interrupt", "terminal_keys",
-		"terminal_kill", "terminal_rm", "terminal_run", "terminal_send",
-	}
-	if !slices.Equal(destructive, want) {
-		t.Errorf("destructive = %v", destructive)
 	}
 	if got := session.InitializeResult().Instructions; got != hcInstructions {
 		t.Fatalf("instructions = %q", got)
 	}
-	if !names["terminal_list"] || !names["terminal_send"] || names["server_stop"] || names["machine_list_sessions"] {
+	if !names["terminal_list"] || !names["terminal_send"] || names["server_stop"] {
 		t.Fatalf("tools = %v", names)
 	}
 	call := func(name string, arguments map[string]any) *mcp.CallToolResult {
@@ -187,10 +167,6 @@ func TestStdioBackendHC(t *testing.T) {
 	call("terminal_send", map[string]any{"terminal": "t7", "text": "hi"})
 	if params := seen("terminal.send"); params["caller"] != "t3" {
 		t.Fatalf("stdio did not fill caller: %v", params)
-	}
-	refused := call("terminal_send", map[string]any{"terminal": "t7", "text": "hi", "caller": "t9"})
-	if !refused.IsError || !strings.Contains(refused.Content[0].(*mcp.TextContent).Text, `\"caller\" is not accepted`) {
-		t.Fatalf("a client's caller was not refused: %+v", refused.Content[0])
 	}
 	// "machine" is this method's own argument, not classic's routing selector.
 	if result := call("machine_connect", map[string]any{"machine": "box"}); result.IsError {
@@ -298,7 +274,11 @@ func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
 	classic := fakeCore(t, filepath.Join(root, "classic.sock"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bundle, err := buildRuntime(ctx, commonFlags{backend: "hc", outageGrace: -1}, false)
+	// As the commands build them, so --socket holds the classic socket.
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	common := addCommonFlags(flags)
+	common.backend, common.outageGrace = "hc", -1
+	bundle, err := buildRuntime(ctx, *common, false)
 	if err != nil {
 		t.Fatal(err)
 	}

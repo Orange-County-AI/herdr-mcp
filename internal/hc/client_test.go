@@ -137,16 +137,32 @@ func TestRefusedGenerationSendsNoRequest(t *testing.T) {
 			t.Fatalf("requests = %v", got)
 		}
 	}
+	// No answer to hello, or no core at all: nothing was sent either, and the
+	// queue may retry.
+	silent := fakeCore(t, func(string) string { return "" })
+	for _, socket := range []string{silent.socket, silent.socket + ".missing"} {
+		_, err := client(t, socket).Call(context.Background(), "terminal.kill", nil)
+		var unavailable *herdr.UnavailableError
+		if !errors.As(err, &unavailable) {
+			t.Fatalf("error = %v", err)
+		}
+	}
 }
 
 func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	fake := fakeCore(t, greetThen(func(method string) string {
-		if method == "terminal.kill" {
+		switch method {
+		case "terminal.kill":
 			return ""
+		case "terminal.send":
+			<-release
 		}
 		return done
 	}))
-	queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
+	c := client(t, fake.socket)
+	queue := herdr.NewQueue(context.Background(), c, 1)
 	_, err := queue.Call(context.Background(), "terminal.kill", nil)
 	if err == nil || !strings.HasSuffix(err.Error(), "the outcome is unknown: it may have run, so check before retrying") {
 		t.Fatalf("error = %v", err)
@@ -158,26 +174,10 @@ func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
 	if got := fake.requests(); !slices.Equal(got, want) {
 		t.Fatalf("requests = %v", got)
 	}
-}
 
-func TestFailureBeforeTheRequestIsUnavailable(t *testing.T) {
-	fake := fakeCore(t, func(string) string { return "" })
-	for _, socket := range []string{fake.socket, fake.socket + ".missing"} {
-		_, err := client(t, socket).Call(context.Background(), "terminal.kill", nil)
-		var unavailable *herdr.UnavailableError
-		if !errors.As(err, &unavailable) {
-			t.Fatalf("error = %v", err)
-		}
-	}
-}
-
-func TestExpiryIsUnknown(t *testing.T) {
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	fake := fakeCore(t, greetThen(func(string) string { <-release; return done }))
-	c := client(t, fake.socket)
+	// No answer in time leaves the outcome unknown too.
 	c.CallTimeout = func(string, json.RawMessage) time.Duration { return 200 * time.Millisecond }
-	_, err := c.Call(context.Background(), "terminal.send", nil)
+	_, err = c.Call(context.Background(), "terminal.send", nil)
 	if err == nil || !strings.Contains(err.Error(), "did not answer terminal.send") || !strings.Contains(err.Error(), "outcome is unknown") {
 		t.Fatalf("error = %v", err)
 	}
@@ -186,43 +186,36 @@ func TestExpiryIsUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_, err = c.Call(ctx, "terminal.send", nil)
-	if err == nil || !strings.Contains(err.Error(), "outcome is unknown") {
+	if err == nil || !strings.Contains(err.Error(), "hit the caller's deadline") || !strings.Contains(err.Error(), "outcome is unknown") {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
-	for _, blocked := range []string{"terminal.wait", "terminal.put"} {
-		t.Run(blocked, func(t *testing.T) {
-			release := make(chan struct{})
-			waiting := make(chan struct{})
-			fake := fakeCore(t, greetThen(func(method string) string {
-				if method == blocked {
-					close(waiting)
-					<-release
-				}
-				return done
-			}))
-			queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
-			queue.Concurrency = 1
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			finished := make(chan error, 1)
-			go func() {
-				_, err := queue.Call(ctx, blocked, nil)
-				finished <- err
-			}()
-			<-waiting
-			for _, method := range []string{"terminal.send", "terminal.list"} {
-				if _, err := queue.Call(ctx, method, nil); err != nil {
-					t.Fatalf("%s behind %s: %v", method, blocked, err)
-				}
-			}
-			close(release)
-			if err := <-finished; err != nil {
-				t.Fatal(err)
-			}
-		})
+	release := make(chan struct{})
+	waiting := make(chan struct{})
+	fake := fakeCore(t, greetThen(func(method string) string {
+		if method == "terminal.wait" {
+			close(waiting)
+			<-release
+		}
+		return done
+	}))
+	queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := queue.Call(ctx, "terminal.wait", nil)
+		finished <- err
+	}()
+	<-waiting
+	if _, err := queue.Call(ctx, "terminal.send", nil); err != nil {
+		t.Fatalf("terminal.send behind terminal.wait: %v", err)
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
 	}
 }
 

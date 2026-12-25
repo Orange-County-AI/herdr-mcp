@@ -76,21 +76,14 @@ func TestLoadConfigFollowsHCSocketRules(t *testing.T) {
 	if config := load(t); config.WaitTimeout != 180*time.Second || config.MachineTimeout != 30*time.Second {
 		t.Fatalf("miscased keys were read: %+v", config)
 	}
+	writeConfig(t, filepath.Join(root, "xdg"), "wait_timeout = 600\nmachine_timeout = 2.5\nshell = [\"sh\"]\n")
+	if config := load(t); config.WaitTimeout != 10*time.Minute || config.MachineTimeout != 2500*time.Millisecond {
+		t.Fatalf("configured = %+v", config)
+	}
 	writeConfig(t, filepath.Join(root, "xdg"), `socket = "/from/xdg.sock"`)
 	want("/from/xdg.sock")
 	t.Setenv("HC_SOCKET", "/from/env.sock")
 	want("/from/env.sock")
-}
-
-func TestLoadConfigTimeouts(t *testing.T) {
-	root := isolate(t)
-	if config := load(t); config.WaitTimeout != 180*time.Second || config.MachineTimeout != 30*time.Second {
-		t.Fatalf("defaults = %+v", config)
-	}
-	writeConfig(t, filepath.Join(root, ".config"), "wait_timeout = 600\nmachine_timeout = 2.5\nshell = [\"sh\"]\n")
-	if config := load(t); config.WaitTimeout != 10*time.Minute || config.MachineTimeout != 2500*time.Millisecond {
-		t.Fatalf("configured = %+v", config)
-	}
 }
 
 func TestTerminalIDBelongsToTheCoreInUse(t *testing.T) {
