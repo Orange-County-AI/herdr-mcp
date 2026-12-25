@@ -668,9 +668,10 @@ helpers.** After first polling one terminal, check it with `terminal_get`.
 after five minutes without a poll, a bridge restart, a dropped connection to hc, or
 an overflow in hc or the bridge (1,000 events across all terminals). Only the
 affected scope gets it when `maxAgeMs` excluded events, a terminal was removed
-before its end was heard, or a remote terminal changed while its machine was
-disconnected. Every poll says it while a machine with an unfinished terminal in
-scope is disconnected or can't be checked.
+before its end was heard, a terminal first appeared already finished, lost,
+`idle`, `done`, `blocked` or `error`, or a remote terminal changed while its machine
+was disconnected. Every poll says it while a machine with an unfinished or missing
+terminal in scope is disconnected or can't be checked.
 
 Without `truncated`, you can still miss a remote outage hc hasn't noticed (about
 45 s by default), a child both started and removed during an outage, or a hung

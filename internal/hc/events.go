@@ -14,6 +14,7 @@ import (
 )
 
 type terminalRecord struct {
+	gone                           bool
 	Address, Parent, State, Reason string
 	PID                            int
 	Code                           *int `json:"exit_code"`
@@ -23,7 +24,7 @@ type terminalRecord struct {
 }
 
 func (r terminalRecord) info() herdr.TerminalInfo {
-	return herdr.TerminalInfo{Parent: r.Parent, Finished: r.State == "finished"}
+	return herdr.TerminalInfo{Parent: r.Parent, Gone: r.gone, Finished: r.State == "finished"}
 }
 
 func (r terminalRecord) lost() bool {
@@ -136,28 +137,26 @@ func (c *Client) terminalFeed(timeout time.Duration) herdr.TerminalFeed {
 			if initial {
 				records = make(map[string]terminalRecord)
 			}
-			report(f.reduce(records, initial, msg.Method == "missed"))
+			report(f.reduce(records, initial))
 		}
 	}
 }
 
 // Snapshots and incremental changes go through the same comparison. Only
 // fields affecting terminal.status count when hc re-sends a remote record.
-func (f facts) reduce(records map[string]terminalRecord, initial, missed bool) herdr.TerminalUpdate {
+func (f facts) reduce(records map[string]terminalRecord, initial bool) herdr.TerminalUpdate {
 	update := herdr.TerminalUpdate{Gap: f.Terminals != nil && !initial}
-	membership := initial
 	apply := func(address string, r terminalRecord, kind string) {
 		old, known := records[address]
-		removed := kind == "removed"
+		old.gone = false
 		r.Address = address
-		if known && (removed && !old.info().Finished || kind == "created" && !reflect.DeepEqual(old, r)) {
-			if update.Gaps == nil {
-				update.Gaps = make(map[string]herdr.TerminalInfo)
-			}
-			update.Gaps[address] = old.info()
+		starting := old.State == "live" && old.PID == 0 && !old.lost()
+		if known && (kind == "removed" && !old.info().Finished || kind == "created" && !starting && !reflect.DeepEqual(old, r)) {
+			gap := old.change(old)
+			gap.Change = "gap"
+			update.Changes = append(update.Changes, gap)
 		}
-		membership = membership || removed || !known || old.info() != r.info()
-		if removed {
+		if kind == "removed" {
 			delete(records, address)
 			return
 		}
@@ -166,6 +165,8 @@ func (f facts) reduce(records map[string]terminalRecord, initial, missed bool) h
 			change := r.change(old)
 			if kind == "restarted" {
 				change.Change = "restarted"
+			} else if !known && (kind == "created" || kind == "snapshot") && change.Change != "" {
+				change.Change = "gap"
 			}
 			if change.Change != "" {
 				update.Changes = append(update.Changes, change)
@@ -178,13 +179,15 @@ func (f facts) reduce(records map[string]terminalRecord, initial, missed bool) h
 			seen[r.Address] = true
 			apply(r.Address, r, "snapshot")
 		}
-		for id := range records {
-			if !seen[id] && (missed || !strings.Contains(id, "/")) {
-				apply(id, terminalRecord{}, "removed")
+		for id, r := range records {
+			if !seen[id] {
+				r.gone = true
+				records[id] = r
 			}
 		}
 	} else {
 		r := records[f.Terminal]
+		r.gone = false
 		switch f.Type {
 		case "created", "restarted":
 			r = f.Data
@@ -206,11 +209,10 @@ func (f facts) reduce(records map[string]terminalRecord, initial, missed bool) h
 		}
 		apply(f.Terminal, r, f.Type)
 	}
-	if membership {
-		update.Members = make(map[string]herdr.TerminalInfo, len(records))
-		for id, r := range records {
-			update.Members[id] = r.info()
-		}
+
+	update.Members = make(map[string]herdr.TerminalInfo, len(records))
+	for id, r := range records {
+		update.Members[id] = r.info()
 	}
 	return update
 }

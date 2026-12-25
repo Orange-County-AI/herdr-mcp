@@ -7,14 +7,14 @@ type TerminalFeed func(context.Context, func(TerminalUpdate)) error
 
 type TerminalUpdate struct {
 	Changes []TerminalChange
-	Gaps    map[string]TerminalInfo
 	Gap     bool
-	Members map[string]TerminalInfo // replacement table on membership changes, nil otherwise
+	Members map[string]TerminalInfo
 }
 
 type TerminalInfo struct {
 	Parent   string
 	Finished bool
+	Gone     bool
 }
 
 type TerminalChange struct {

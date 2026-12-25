@@ -44,7 +44,6 @@ type terminalWatch struct {
 	cancel  context.CancelFunc
 	err     error
 	members map[string]herdr.TerminalInfo
-	gaps    map[string]uint64
 }
 
 func (e *statusEvents) dropFeedLocked() {
@@ -73,21 +72,6 @@ func (e *statusEvents) runFeed(ctx context.Context, w *terminalWatch) {
 			if u.Gap {
 				w.last++
 				w.lost = w.last
-				clear(w.gaps)
-			}
-			// A gap needs a cursor position even when no event followed it.
-			if len(u.Gaps) > 0 {
-				w.last++
-				for id, info := range u.Gaps {
-					w.gaps[id] = w.last
-					if info.Parent != "" && info.Parent == e.terminal {
-						w.gaps["children:"+info.Parent] = w.last
-					}
-				}
-				if len(w.gaps) > terminalBuffer {
-					w.lost = w.last
-					clear(w.gaps)
-				}
 			}
 			for _, change := range u.Changes {
 				w.append(terminalEventName, change, e.now(), terminalBuffer)
@@ -159,7 +143,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	// The lease owns the connection beyond the lifetime of this poll.
 	if e.feed == nil {
 		run, cancel := context.WithCancel(context.Background())
-		e.feed = &terminalWatch{eventLog: newEventLog(), ready: make(chan struct{}), cancel: cancel, gaps: map[string]uint64{}}
+		e.feed = &terminalWatch{eventLog: newEventLog(), ready: make(chan struct{}), cancel: cancel}
 		go e.runFeed(run, e.feed)
 	}
 	w := e.feed
@@ -179,17 +163,21 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 		return nil, rpcError(errors.New("the bridge is shutting down"))
 	}
 	children := strings.HasPrefix(scope, "children:")
+	gap := false
 	result := w.read(r, e.now(), func(event eventOccurrence) bool {
 		c := event.Data.(herdr.TerminalChange)
+		match := c.Terminal == scope
 		if children {
-			return c.Parent != nil && *c.Parent == e.terminal
+			match = c.Parent != nil && *c.Parent == e.terminal
 		}
-		return c.Terminal == scope
+		if match && c.Change == "gap" {
+			gap = true
+			return false
+		}
+		return match
 	})
 	result.Cursor += "." + scope
-	if r.epoch == w.epoch && r.seq < w.gaps[scope] {
-		result.Truncated = true
-	}
+	result.Truncated = result.Truncated || gap
 	feedErr := w.err
 	members := w.members
 	e.mu.Unlock()
@@ -202,13 +190,13 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	}
 	machines := map[string]bool{}
 	check := func(id string, info herdr.TerminalInfo) {
-		if name, _, remote := strings.Cut(id, "/"); remote && !info.Finished {
+		if name, _, remote := strings.Cut(id, "/"); remote && (!info.Finished || info.Gone) {
 			machines[name] = true
 		}
 	}
 	info, known := members[scope]
 	if children {
-		_, known = members[e.terminal]
+		info, known = members[e.terminal]
 		for id, member := range members {
 			if member.Parent == e.terminal {
 				check(id, member)
@@ -220,7 +208,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	if len(machines) > 0 && !s.connected(ctx, machines) {
 		result.Truncated = true
 	}
-	if !known && !result.Truncated && len(result.Events) == 0 {
+	if (!known || info.Gone) && !result.Truncated && len(result.Events) == 0 {
 		if children {
 			return nil, invalidParams(childrenError)
 		}

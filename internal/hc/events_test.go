@@ -49,16 +49,13 @@ func TestTerminalFeed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	var changes []string
-	gaps, all := 0, 0
+	all := 0
 	err := feed(ctx, func(u herdr.TerminalUpdate) {
 		if u.Gap {
 			all++
-			if all == 1 && (u.Members == nil || len(u.Members) != 0) {
-				t.Errorf("missed snapshot retained remote terminal: %+v", u)
+			if u.Members["box/t3"].Gone != (all == 1) {
+				t.Errorf("unexpected membership: %+v", u)
 			}
-		}
-		if info, ok := u.Gaps["box/t3"]; ok && info.Parent == "t1" {
-			gaps++
 		}
 		for _, c := range u.Changes {
 			if c.Parent == nil || *c.Parent != "t1" || c.Machine == nil || *c.Machine != "box" {
@@ -80,9 +77,9 @@ func TestTerminalFeed(t *testing.T) {
 			}
 		}
 	})
-	want := []string{"blockedpermission", "blockedquestion", "done", "done", "lost", "restarted", "blocked", "restarted", "idle", "finished"}
-	if !slices.Equal(changes, want) || gaps != 3 || all != 2 {
-		t.Fatalf("changes=%v gaps=%d all=%d err=%v", changes, gaps, all, err)
+	want := []string{"blockedpermission", "blockedquestion", "done", "done", "lost", "restarted", "gap", "blocked", "gap", "restarted", "finished"}
+	if !slices.Equal(changes, want) || all != 2 {
+		t.Fatalf("changes=%v all=%d err=%v", changes, all, err)
 	}
 }
 
@@ -107,10 +104,8 @@ func TestTerminalFeedReconnect(t *testing.T) {
 		if got.Gap != (i > 0) || i == 0 && got.Members == nil || i > 0 && (len(got.Changes) != 1 || got.Changes[0].Change != want) {
 			t.Fatalf("snapshot %d: %+v %v", i, got, err)
 		}
-		if i == 1 && got.Members != nil {
-			if _, ok := got.Members["box/t3"]; !ok {
-				t.Fatal("forgot remote")
-			}
+		if i == 1 && !got.Members["box/t3"].Gone {
+			t.Fatal("missing remote still indistinguishable from a live terminal")
 		}
 	}
 }
@@ -132,5 +127,25 @@ func TestTerminalFeedDifferentCore(t *testing.T) {
 	err := c.TerminalFeed()(t.Context(), func(herdr.TerminalUpdate) { t.Fatal("unexpected snapshot") })
 	if err == nil || !strings.Contains(err.Error(), "different hc core") || !slices.Equal(fake.requests(), []string{"1:hello"}) {
 		t.Fatalf("%v: %v", fake.requests(), err)
+	}
+}
+
+func TestLateFinish(t *testing.T) {
+	r := terminalRecord{Address: "box/t3", Parent: "t1", State: "finished"}
+	for _, f := range []facts{{Type: "created", Terminal: r.Address, Data: r}, {Terminals: []terminalRecord{r}}} {
+		u := f.reduce(make(map[string]terminalRecord), false)
+		if len(u.Changes) != 1 || u.Changes[0].Change != "gap" || !u.Members[r.Address].Finished {
+			t.Errorf("late finish: %+v", u)
+		}
+	}
+}
+
+func TestStartCompletes(t *testing.T) {
+	for _, reason := range []string{"", "spawn_pending"} {
+		records := map[string]terminalRecord{"t2": {Address: "t2", State: "live", Reason: reason}}
+		f := facts{Type: "created", Terminal: "t2", Data: terminalRecord{State: "live", PID: 7}}
+		if u := f.reduce(records, false); len(u.Changes) != 0 || u.Gap {
+			t.Fatal(u)
+		}
 	}
 }
