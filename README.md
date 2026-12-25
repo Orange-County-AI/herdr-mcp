@@ -655,9 +655,9 @@ any machine. `children` needs the bridge to run inside a terminal of the same co
 {"name":"terminal.status","arguments":{"children":true},"cursor":null}
 ```
 
-**Poll once before starting helpers**: that opens the connection, and a finish
-before it is never reported. Polling works as above, but `maxEvents` is capped at
-1,000 and a cursor sent with other arguments is an error.
+Each scope omits changes before its first poll. **Poll `children` before starting
+helpers.** After first polling one terminal, check it with `terminal_get`.
+`maxEvents` is capped at 1,000. Cursors require the same arguments.
 
 `data` has `terminal`, `machine` (null for this one), `parent` (or null), `change`,
 `status` (or null) and any reported `kind`. `change` is `status` (now `idle`, `done`,

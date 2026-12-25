@@ -25,7 +25,7 @@ func terminalDescriptor() eventDescriptor {
 	number := map[string]any{"type": []string{"integer", "null"}}
 	return eventDescriptor{
 		Name: terminalEventName, Delivery: []string{"poll"},
-		Description: "A terminal became idle, done, blocked or error, changed the kind of that status, finished, was lost or restarted. Becoming working is not reported. Follow one terminal or all your direct children. Poll once before starting helpers: a terminal that finished before the first poll is never reported. If truncated is true, changes may be missing, so check current state with tools.",
+		Description: "A terminal became idle, done, blocked or error, changed the kind of that status, finished, was lost or restarted. Becoming working is not reported. Each scope omits changes before its first poll. Poll children before starting helpers. For one terminal, check its state with tools after the first poll. If truncated, check again.",
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"terminal": map[string]any{"type": "string", "pattern": terminalAddress.String(), "description": "Address of one terminal: t3, or box/t3 on another machine. Not a name."},
 				"children": map[string]any{"const": true, "description": "Follow every terminal started directly from yours, on any machine. Only works when herdr-mcp runs inside a terminal of the same hc core."}},
@@ -84,6 +84,10 @@ func (e *statusEvents) runFeed(ctx context.Context, w *terminalWatch) {
 						w.gaps["children:"+info.Parent] = w.last
 					}
 				}
+				if len(w.gaps) > terminalBuffer {
+					w.lost = w.last
+					clear(w.gaps)
+				}
 			}
 			for _, change := range u.Changes {
 				w.append(terminalEventName, change, e.now(), terminalBuffer)
@@ -110,6 +114,8 @@ func (w *terminalWatch) signal() {
 	}
 }
 
+const childrenError = "children needs herdr-mcp to run inside a terminal of the same hc core, where HC_TERMINAL_ID is set; name a terminal instead"
+
 func parseTerminalPoll(p *eventsPollParams, parent string) (string, pollRequest, error) {
 	r, err := parseLimits(p, terminalBuffer)
 	if err != nil {
@@ -121,7 +127,7 @@ func parseTerminalPoll(p *eventsPollParams, parent string) (string, pollRequest,
 	}
 	if p.Arguments["children"] == true {
 		if parent == "" {
-			return "", r, invalidParams("children needs herdr-mcp to run inside a terminal of the same hc core, where HC_TERMINAL_ID is set; name a terminal instead")
+			return "", r, invalidParams(childrenError)
 		}
 		scope = "children:" + parent
 	} else if !terminalAddress.MatchString(scope) {
@@ -202,6 +208,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	}
 	info, known := members[scope]
 	if children {
+		_, known = members[e.terminal]
 		for id, member := range members {
 			if member.Parent == e.terminal {
 				check(id, member)
@@ -213,7 +220,10 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	if len(machines) > 0 && !s.connected(ctx, machines) {
 		result.Truncated = true
 	}
-	if !children && !known && !result.Truncated && len(result.Events) == 0 {
+	if !known && !result.Truncated && len(result.Events) == 0 {
+		if children {
+			return nil, invalidParams(childrenError)
+		}
 		return nil, &jsonrpc.Error{Code: codeNotFound, Message: "NotFound: no such terminal " + scope}
 	}
 	return result, nil
@@ -228,9 +238,9 @@ func (s *Server) connected(ctx context.Context, machines map[string]bool) bool {
 		return false
 	}
 	for _, m := range list.Machines {
-		if m.State == "connected" {
-			delete(machines, m.Name)
+		if m.State != "connected" && machines[m.Name] {
+			return false
 		}
 	}
-	return len(machines) == 0
+	return true
 }

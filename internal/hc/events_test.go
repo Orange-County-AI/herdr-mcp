@@ -32,12 +32,15 @@ func TestTerminalFeed(t *testing.T) {
 	}
 	event("status", `{"status":{"state":"done"},"status_ms":1}`)
 	event("status", `{"status":{"state":"done"},"status_ms":2}`)
+	event("status", `{"status":{"state":"done"}}`)
 	event("lost", `{"reason":"holder_lost","signal":9}`)
 	event("restarted", remote)
 	event("created", strings.Replace(remote, "idle", "blocked", 1))
 	event("doc", `{}`)
 	lines = append(lines, fmt.Sprintf(`{"method":"missed","params":{"seq":%d,"terminals":[]}}`, seq))
 	event("removed", `{}`)
+	event("restarted", remote)
+	lines = append(lines, `{"method":"missed","params":{"seq":49,"terminals":[]}}`)
 	lines = append(lines, `{"method":"missed","params":{"seq":50,"terminals":[`+remote+`]}}`)
 	eventEnd := `{"method":"event","params":{"seq":51,"terminal":"box/t3","type":"finished","data":{"reason":"exited","exit_code":0}}`
 	lines = append(lines, eventEnd)
@@ -50,6 +53,9 @@ func TestTerminalFeed(t *testing.T) {
 	err := feed(ctx, func(u herdr.TerminalUpdate) {
 		if u.Gap {
 			all++
+			if all == 1 && (u.Members == nil || len(u.Members) != 0) {
+				t.Errorf("missed snapshot retained remote terminal: %+v", u)
+			}
 		}
 		if info, ok := u.Gaps["box/t3"]; ok && info.Parent == "t1" {
 			gaps++
@@ -74,8 +80,8 @@ func TestTerminalFeed(t *testing.T) {
 			}
 		}
 	})
-	want := []string{"blockedpermission", "blockedquestion", "done", "done", "lost", "restarted", "blocked", "idle", "finished"}
-	if !slices.Equal(changes, want) || gaps != 2 || all != 1 {
+	want := []string{"blockedpermission", "blockedquestion", "done", "done", "lost", "restarted", "blocked", "restarted", "idle", "finished"}
+	if !slices.Equal(changes, want) || gaps != 3 || all != 2 {
 		t.Fatalf("changes=%v gaps=%d all=%d err=%v", changes, gaps, all, err)
 	}
 }

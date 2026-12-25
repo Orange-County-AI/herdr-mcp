@@ -136,18 +136,14 @@ func (c *Client) terminalFeed(timeout time.Duration) herdr.TerminalFeed {
 			if initial {
 				records = make(map[string]terminalRecord)
 			}
-			update := f.reduce(records, initial)
-			if msg.Method == "missed" {
-				update.Gap = true
-			}
-			report(update)
+			report(f.reduce(records, initial, msg.Method == "missed"))
 		}
 	}
 }
 
 // Snapshots and incremental changes go through the same comparison. Only
 // fields affecting terminal.status count when hc re-sends a remote record.
-func (f facts) reduce(records map[string]terminalRecord, initial bool) herdr.TerminalUpdate {
+func (f facts) reduce(records map[string]terminalRecord, initial, missed bool) herdr.TerminalUpdate {
 	update := herdr.TerminalUpdate{Gap: f.Terminals != nil && !initial}
 	membership := initial
 	apply := func(address string, r terminalRecord, kind string) {
@@ -167,7 +163,11 @@ func (f facts) reduce(records map[string]terminalRecord, initial bool) herdr.Ter
 		}
 		records[address] = r
 		if !initial {
-			if change := r.change(old); change.Change != "" {
+			change := r.change(old)
+			if kind == "restarted" {
+				change.Change = "restarted"
+			}
+			if change.Change != "" {
 				update.Changes = append(update.Changes, change)
 			}
 		}
@@ -179,7 +179,7 @@ func (f facts) reduce(records map[string]terminalRecord, initial bool) herdr.Ter
 			apply(r.Address, r, "snapshot")
 		}
 		for id := range records {
-			if !seen[id] && !strings.Contains(id, "/") {
+			if !seen[id] && (missed || !strings.Contains(id, "/")) {
 				apply(id, terminalRecord{}, "removed")
 			}
 		}
@@ -190,7 +190,10 @@ func (f facts) reduce(records map[string]terminalRecord, initial bool) herdr.Ter
 			r = f.Data
 		case "removed":
 		case "status":
-			r.Status, r.StatusMS = f.Data.Status, f.Data.StatusMS
+			r.Status = f.Data.Status
+			if f.Data.StatusMS != 0 {
+				r.StatusMS = f.Data.StatusMS
+			}
 		case "finished", "lost":
 			r.State = "finished"
 			if f.Type == "lost" {

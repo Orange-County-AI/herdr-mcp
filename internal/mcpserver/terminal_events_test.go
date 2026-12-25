@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -40,7 +41,7 @@ func terminals(t *testing.T) *terminalHarness {
 	h.events.terminals = func() herdr.TerminalFeed {
 		return func(ctx context.Context, report func(herdr.TerminalUpdate)) error {
 			h.report = report
-			report(herdr.TerminalUpdate{Members: map[string]herdr.TerminalInfo{"t2": {}}})
+			report(herdr.TerminalUpdate{Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {}}})
 			<-ctx.Done()
 			return ctx.Err()
 		}
@@ -82,7 +83,7 @@ func TestTerminalScopes(t *testing.T) {
 	}
 	parent := "t1"
 	h.report(herdr.TerminalUpdate{
-		Members: map[string]herdr.TerminalInfo{"t2": {}, "t3": {Parent: parent}, "box/t4": {Parent: parent}, "lab/t5": {Parent: "t3"}},
+		Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {}, "t3": {Parent: parent}, "box/t4": {Parent: parent}, "lab/t5": {Parent: "t3"}},
 		Changes: []herdr.TerminalChange{{Terminal: "t3", Parent: &parent}, {Terminal: "box/t4", Parent: &parent}, {Terminal: "lab/t5"}},
 	})
 	h.poll("box/t9", nil, 0, true)
@@ -102,7 +103,40 @@ func TestTerminalScopes(t *testing.T) {
 	recovered := h.poll("children", &page.Cursor, 1, true)
 	h.poll("children", &recovered.Cursor, 0, false)
 	h.reject(terminalParams("t3", &box.Cursor), jsonrpc.CodeInvalidParams)
-	h.reject(terminalParams("box/t9", nil), codeNotFound)
+	for _, id := range []string{"box/t9", "boox/t3"} {
+		h.reject(terminalParams(id, nil), codeNotFound)
+	}
+}
+
+func TestTerminalMissingParent(t *testing.T) {
+	h := terminals(t)
+	page := h.poll("children", nil, 0, false)
+	parent := "t1"
+	h.report(herdr.TerminalUpdate{
+		Members: map[string]herdr.TerminalInfo{},
+		Changes: []herdr.TerminalChange{{Terminal: "t2", Parent: &parent, Change: "finished"}},
+	})
+	page = h.poll("children", &page.Cursor, 1, false)
+	h.report(herdr.TerminalUpdate{Gap: true})
+	page = h.poll("children", &page.Cursor, 0, true)
+	if _, err := h.pollEvents(t.Context(), nil, terminalParams("children", &page.Cursor)); errorCode(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), "HC_TERMINAL_ID") {
+		t.Fatal(err)
+	}
+}
+
+func TestTerminalGapOverflow(t *testing.T) {
+	h := terminals(t)
+	page := h.poll("t2", nil, 0, false)
+	gaps := make(map[string]herdr.TerminalInfo)
+	for i := range terminalBuffer {
+		gaps[fmt.Sprintf("box/t%d", i+1)] = herdr.TerminalInfo{}
+	}
+	h.report(herdr.TerminalUpdate{Gaps: gaps})
+	page = h.poll("t2", &page.Cursor, 0, false)
+	h.report(herdr.TerminalUpdate{Gaps: map[string]herdr.TerminalInfo{"t3": {}}})
+	page = h.poll("t2", &page.Cursor, 0, true)
+	h.report(herdr.TerminalUpdate{Gaps: gaps})
+	h.poll("t2", &page.Cursor, 0, false)
 }
 
 func TestTerminalPaging(t *testing.T) {
