@@ -102,9 +102,10 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 	return requests
 }
 
-func startStdioHC(ctx context.Context, t *testing.T) *mcp.ClientSession {
+func startStdioHC(ctx context.Context, t *testing.T, flags ...string) *mcp.ClientSession {
 	t.Helper()
-	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStdioHCProcess$")
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStdioHCProcess$", "--")
+	command.Args = append(command.Args, flags...)
 	command.Env = append(os.Environ(), "HERDR_MCP_STDIO_HC_TEST_HELPER=1")
 	command.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "test"}, nil)
@@ -120,7 +121,7 @@ func TestStdioHCProcess(t *testing.T) {
 	if os.Getenv("HERDR_MCP_STDIO_HC_TEST_HELPER") != "1" {
 		return
 	}
-	if err := runStdio([]string{"--backend", "hc"}); err != nil {
+	if err := runStdio(append([]string{"--backend", "hc"}, flag.Args()...)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -346,15 +347,22 @@ func TestBackendHCKeepsItsBearerTokenFromHC(t *testing.T) {
 }
 
 func TestBackendHCRefusesWhatItCannotDo(t *testing.T) {
-	hcEnvironment(t)
+	root := hcEnvironment(t)
+	t.Setenv("HERDR_MCP_APP", filepath.Join(root, "missing"))
+	for _, mode := range []string{"serve", "doctor"} {
+		if err := run([]string{mode, "--app-tools"}); err == nil || err.Error() != "flag provided but not defined: -app-tools" {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
 	for want, arguments := range map[string][]string{
-		"--backend must be herdr or hc": {"--backend", "tmux"},
-		"--socket; set HC_SOCKET":       {"--backend", "hc", "--socket", "/tmp/x.sock"},
-		"--herdr-bin; put hc on PATH":   {"--backend", "hc", "--herdr-bin", "herdr"},
-		"does not use --machines":       {"--backend", "hc", "--machines=false"},
-		"does not use --machine-idle":   {"--backend", "hc", "--machine-idle", "1m"},
-		"does not use --schema-refresh": {"--backend", "hc", "--schema-refresh", "0"},
-		"--experimental-events":         {"--backend", "hc", "--experimental-events"},
+		"--app-tools needs --backend hc": {"--app-tools"},
+		"--backend must be herdr or hc":  {"--backend", "tmux"},
+		"--socket; set HC_SOCKET":        {"--backend", "hc", "--socket", "/tmp/x.sock"},
+		"--herdr-bin; put hc on PATH":    {"--backend", "hc", "--herdr-bin", "herdr"},
+		"does not use --machines":        {"--backend", "hc", "--machines=false"},
+		"does not use --machine-idle":    {"--backend", "hc", "--machine-idle", "1m"},
+		"does not use --schema-refresh":  {"--backend", "hc", "--schema-refresh", "0"},
+		"--experimental-events":          {"--backend", "hc", "--experimental-events"},
 	} {
 		if err := runStdio(arguments); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: error = %v, want %q", arguments, err, want)
