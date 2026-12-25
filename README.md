@@ -266,8 +266,9 @@ tab with a plain shell, then type into it with `terminal_send`.
 
 The bridge runs `herdr-app` from `PATH`, or the binary named in `HERDR_MCP_APP`.
 If your app uses `HERDR_APP_HOME`, give the bridge the same value so it finds that
-window. If the app is missing or its window is closed, only these tools fail.
-Each call gets 30 s. If `herdr_app_do` times out, the command may still have
+window. Terminal IDs from the window match the bridge's only when both use the
+same hc core. If the app is missing or its window is closed, only these tools
+fail. Each call gets 30 s. If `herdr_app_do` times out, the command may still have
 happened. Check `herdr_app_ls` and `herdr_app_status` before repeating it.
 
 **Text and binary.** Commands, files and reads use plain text: `machine_exec`

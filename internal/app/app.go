@@ -182,9 +182,6 @@ func (o Options) call(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("herdr-app %s gave no answer within %s", args[0], o.Timeout)
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 	if cmd.Process == nil {
 		return nil, fmt.Errorf("could not start herdr-app: %w; install the Herdr desktop app or set HERDR_MCP_APP to its path", err)
 	}
