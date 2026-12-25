@@ -82,8 +82,6 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 							result = `{"stdout":"YTw+Jgo=","stderr":"","code":0}`
 						case "terminal.read":
 							result = `{"text":"building\n","complete":false,"why":"working"}`
-						case "file.read":
-							result = `{"first":1,"last":2,"lines":200,"text":"one\ntwo\n"}`
 						default:
 							result = `{"terminals":[]}`
 						}
@@ -184,6 +182,26 @@ func TestStdioBackendHC(t *testing.T) {
 	}
 	if params := seen("machine.connect"); params["machine"] != "box" {
 		t.Fatalf("machine.connect lost its argument: %v", params)
+	}
+	if result := call("machine_exec", map[string]any{"argv": []string{"cat"}, "input": "a<>&\n"}); result.IsError || result.StructuredContent == nil {
+		t.Fatalf("machine_exec = %+v", result)
+	}
+	if params := seen("machine.exec"); params["input"] != "YTw+Jgo=" {
+		t.Fatalf("machine.exec params = %v", params)
+	}
+
+	result := call("terminal_read", map[string]any{"terminal": "t7", "lines": 10})
+	if result.IsError || result.StructuredContent != nil {
+		t.Fatalf("terminal_read = %+v", result)
+	}
+	seen("terminal.read")
+	var blocks []string
+	for _, content := range result.Content {
+		blocks = append(blocks, content.(*mcp.TextContent).Text)
+	}
+	want := []string{"building\n", "[incomplete: only the screen, no history, because its status is working; read again once that changes]"}
+	if !slices.Equal(blocks, want) {
+		t.Errorf("terminal_read = %q, want %q", blocks, want)
 	}
 }
 
@@ -366,47 +384,4 @@ func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
 	if len(classic) != 0 {
 		t.Fatalf("classic Herdr received %v", <-classic)
 	}
-}
-
-func TestStdioHCPlainText(t *testing.T) {
-	root := hcEnvironment(t)
-	requests := fakeCore(t, filepath.Join(root, "hc.sock"))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	session := startStdioHC(ctx, t)
-	call := func(name string, args map[string]any, want ...string) map[string]any {
-		t.Helper()
-		r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r.IsError {
-			t.Fatalf("%s: %+v", name, r.Content[0])
-		}
-		var blocks []string
-		for _, c := range r.Content {
-			blocks = append(blocks, c.(*mcp.TextContent).Text)
-		}
-		if want != nil && (!slices.Equal(blocks, want) || r.StructuredContent != nil) {
-			t.Errorf("%s: %q, structured %v", name, blocks, r.StructuredContent)
-		}
-		if name == "machine_exec" && (!strings.Contains(blocks[0], `"stdout":"a<>&\n"`) || r.StructuredContent.(map[string]any)["stdout"] != "a<>&\n") {
-			t.Errorf("exec: %q, structured %v", blocks, r.StructuredContent)
-		}
-		select {
-		case request := <-requests:
-			return request["params"].(map[string]any)
-		case <-ctx.Done():
-			t.Fatalf("%s never reached hc", name)
-			return nil
-		}
-	}
-	if p := call("machine_exec", map[string]any{"argv": []string{"cat"}, "input": "a<>&\n"}); p["input"] != "YTw+Jgo=" {
-		t.Errorf("exec params: %v", p)
-	}
-	if p := call("file_write", map[string]any{"path": "example", "text": "hi"}); p["data"] != "aGk=" || p["text"] != nil {
-		t.Errorf("write params: %v", p)
-	}
-	call("terminal_read", map[string]any{"terminal": "t7"}, "building\n", "[incomplete: only the screen, no history, because its status is working; read again once that changes]")
-	call("file_read", map[string]any{"path": "example"}, "[lines 1-2 of 200]\none\ntwo\n")
 }

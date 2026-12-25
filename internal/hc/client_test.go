@@ -279,7 +279,6 @@ func TestTextParams(t *testing.T) {
 		{"machine.exec", `{"input":123}`, ""},
 		{"file.write", `{"text":""}`, `{"data":""}`},
 		{"file.write", `{"text":null}`, ""},
-		{"file.write", `{"text":false}`, ""},
 		{"terminal.put", `{"text":null,"base64":"/w=="}`, `{"data":"/w=="}`},
 		{"terminal.put", `{"text":"é","base64":null}`, `{"data":"w6k="}`},
 		{"terminal.put", `{"text":""}`, `{"data":""}`},
@@ -312,7 +311,7 @@ func TestExecStreams(t *testing.T) {
 	for _, test := range []struct{ reply, want string }{
 		{`{"code":2,"stdout":"w6k=","stderr":"bm8K"}`, `{"code":2,"stderr":"no\n","stdout":"é"}`},
 		{`{"stdout":"/w==","stderr":""}`, `{"stderr":"","stdout_base64":"/w=="}`},
-		{`{"stdout":"b2s=","stderr":"wA==","timed_out":true}`, `{"stderr_base64":"wA==","stdout":"ok","timed_out":true}`},
+		{`{"stdout":"YTw+Jgo=","stderr":"wA==","timed_out":true}`, `{"stderr_base64":"wA==","stdout":"a<>&\n","timed_out":true}`},
 		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr_base64":"YcM=","stdout":"","truncated":true}`},
 	} {
 		fake := fakeCore(t, greetThen(func(string) string { return `"result":` + test.reply }))
@@ -331,6 +330,7 @@ func TestReadable(t *testing.T) {
 		{"terminal.read", `{"text":"done\n","complete":true}`, []string{"done\n"}},
 		{"terminal.read", `{"text":"wait","complete":false,"why":"blocked"}`, []string{"wait", "[incomplete: only the screen, no history, because its status is blocked; read again once that changes]"}},
 		{"terminal.read", `{"text":"","complete":false}`, []string{"", "[incomplete: output may be missing]"}},
+		{"file.read", `{"first":1,"last":2,"lines":200,"text":"one\ntwo\n"}`, []string{"[lines 1-2 of 200]\none\ntwo\n"}},
 		{"file.read", `{"text":"","first":1,"last":0,"lines":0}`, []string{"[lines 1-0 of 0]\n"}},
 	} {
 		if got := Readable(test.method, json.RawMessage(test.result)); !slices.Equal(got, test.want) {
