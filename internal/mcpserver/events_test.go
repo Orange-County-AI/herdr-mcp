@@ -210,7 +210,7 @@ func disconnected(w *statusWatch) bool { return w.stream == nil }
 func statuses(result *eventsPollResult) string {
 	var out []string
 	for _, event := range result.Events {
-		out = append(out, event.Data.AgentStatus)
+		out = append(out, event.Data.(statusData).AgentStatus)
 	}
 	return strings.Join(out, ",")
 }
@@ -249,8 +249,8 @@ func TestEventsCursorsPagesAndRepeats(t *testing.T) {
 	if empty := h.poll(&rest.Cursor); len(empty.Events) != 0 || empty.Truncated || empty.Cursor != rest.Cursor {
 		t.Fatalf("empty = %+v", empty)
 	}
-	if rest.Events[0].Data.PaneID != "p1" {
-		t.Fatalf("pane_id = %q", rest.Events[0].Data.PaneID)
+	if rest.Events[0].Data.(statusData).PaneID != "p1" {
+		t.Fatalf("pane_id = %q", rest.Events[0].Data.(statusData).PaneID)
 	}
 	encoded, _ := json.Marshal(rest)
 	if strings.Contains(string(encoded), "secret") {
