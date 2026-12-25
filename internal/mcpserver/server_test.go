@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/execution-associates/herdr-mcp/internal/hc"
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -335,4 +337,32 @@ func TestMachineRoutingAddsTheArgumentAndTheDiscoveryTool(t *testing.T) {
 	if _, ok := structured["machines"]; !ok {
 		t.Fatalf("machine_list result = %v", structured)
 	}
+}
+
+func TestDenySendRemovesTask(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "hc")
+	fixture, err := filepath.Abs("../hc/testdata/openrpc.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\ncat '"+fixture+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	schema, _, err := hc.LoadSchema(context.Background(), binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := New(Options{Schema: schema, Client: &recordingTransport{}, Deny: []string{"terminal.send"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range server.Methods {
+		if method.Method == "terminal.run" {
+			if method.InputSchema["properties"].(map[string]any)["task"] != nil {
+				t.Fatal("task bypasses denied terminal.send")
+			}
+			return
+		}
+	}
+	t.Fatal("terminal.run missing")
 }

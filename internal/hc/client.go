@@ -38,6 +38,16 @@ func (c *Client) Socket() string { return c.Config.Socket }
 // Call runs one hc method. A *herdr.UnavailableError means the request was not
 // sent; any failure after sending leaves its outcome unknown.
 func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	if method == "terminal.run" {
+		var args map[string]json.RawMessage
+		if json.Unmarshal(params, &args) == nil && args["task"] != nil {
+			return c.runTask(ctx, args)
+		}
+	}
+	return c.call(ctx, method, params)
+}
+
+func (c *Client) call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 	params, err := textParams(method, params)
 	if err != nil {
 		return nil, err

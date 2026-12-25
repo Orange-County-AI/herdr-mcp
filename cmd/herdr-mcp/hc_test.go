@@ -78,6 +78,14 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 					if request["method"] != "hello" {
 						requests <- request
 						switch request["method"] {
+						case "templates.list":
+							result = `{"templates":[]}`
+						case "terminal.run":
+							result = `{"address":"t7"}`
+						case "terminal.wait":
+							result = `{"reason":"status","status":"idle"}`
+						case "terminal.send":
+							result = `{"started":true,"turn":0}`
 						case "machine.exec":
 							result = `{"stdout":"YTw+Jgo=","stderr":"","code":0}`
 						case "terminal.read":
@@ -175,6 +183,13 @@ func TestStdioBackendHC(t *testing.T) {
 	call("terminal_send", map[string]any{"terminal": "t7", "text": "hi"})
 	if params := seen("terminal.send"); params["caller"] != "t3" {
 		t.Fatalf("stdio did not fill caller: %v", params)
+	}
+	task := call("terminal_run", map[string]any{"argv": []string{"claude"}, "task": "fix it"})
+	if task.IsError || !strings.Contains(task.Content[0].(*mcp.TextContent).Text, `"first_message":{"sent":true`) {
+		t.Fatalf("terminal_run = %+v", task.Content[0])
+	}
+	for _, method := range []string{"templates.list", "terminal.run", "terminal.wait", "terminal.send"} {
+		seen(method)
 	}
 	// "machine" is this method's own argument, not classic's routing selector.
 	if result := call("machine_connect", map[string]any{"machine": "box"}); result.IsError {
