@@ -78,6 +78,8 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 					if request["method"] != "hello" {
 						requests <- request
 						switch request["method"] {
+						case "events.subscribe":
+							result = `{"seq":0,"terminals":[{"address":"t3","pid":12}]}`
 						case "templates.list":
 							result = `{"templates":[]}`
 						case "terminal.run":
@@ -108,6 +110,9 @@ func startStdioHC(ctx context.Context, t *testing.T) *mcp.ClientSession {
 	command.Env = append(os.Environ(), "HERDR_MCP_STDIO_HC_TEST_HELPER=1")
 	command.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "test"}, nil)
+	if err := mcp.AddSendingCustomMethod[*hcPoll, *hcPage](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command, TerminateDuration: time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +125,8 @@ func TestStdioHCProcess(t *testing.T) {
 	if os.Getenv("HERDR_MCP_STDIO_HC_TEST_HELPER") != "1" {
 		return
 	}
-	if err := runStdio([]string{"--backend", "hc"}); err != nil {
+	args := []string{"--backend", "hc", "--experimental-events"}
+	if err := runStdio(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -173,6 +179,13 @@ func TestStdioBackendHC(t *testing.T) {
 			return nil
 		}
 	}
+
+	p := &hcPoll{Name: "terminal.status", Arguments: map[string]string{"terminal": "t3"}}
+	page, err := mcp.CallCustomMethod[*hcPoll, *hcPage](ctx, session, "events/poll", p)
+	if err != nil || page.Cursor == "" || len(page.Events) != 0 {
+		t.Fatalf("initial poll = %+v, err = %v", page, err)
+	}
+	seen("events.subscribe")
 
 	if result := call("terminal_list", nil); result.IsError {
 		t.Fatalf("terminal_list = %+v", result.Content[0])
@@ -354,7 +367,6 @@ func TestBackendHCRefusesWhatItCannotDo(t *testing.T) {
 		"does not use --machines":       {"--backend", "hc", "--machines=false"},
 		"does not use --machine-idle":   {"--backend", "hc", "--machine-idle", "1m"},
 		"does not use --schema-refresh": {"--backend", "hc", "--schema-refresh", "0"},
-		"--experimental-events":         {"--backend", "hc", "--experimental-events"},
 	} {
 		if err := runStdio(arguments); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: error = %v, want %q", arguments, err, want)
@@ -416,4 +428,16 @@ func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
 	if len(classic) != 0 {
 		t.Fatalf("classic Herdr received %v", <-classic)
 	}
+}
+
+type hcPoll struct {
+	mcp.ParamsBase
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments"`
+}
+
+type hcPage struct {
+	mcp.ResultBase
+	Cursor string            `json:"cursor"`
+	Events []json.RawMessage `json:"events"`
 }
