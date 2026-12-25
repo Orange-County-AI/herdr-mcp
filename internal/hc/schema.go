@@ -73,11 +73,11 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		}
 		switch method.Name {
 		case "machine.exec":
-			method.Description = "Run a command with optional text input. Non-UTF-8 output uses stdout_base64 or stderr_base64."
+			method.Description = "Run one command without a terminal and return its exit code, stdout and stderr as text. A stream that isn't UTF-8 comes back as stdout_base64 or stderr_base64 instead. The command and everything it started are ended at timeout (default 60 s). A nonzero exit or a timeout is a result, not an error."
 		case "file.write":
-			method.Description = "Write a text file, creating missing folders."
+			method.Description = "Write a text file, replacing any existing content and creating missing folders. For a binary file, pipe base64 text into a decoder with machine_exec."
 		case "terminal.put":
-			method.Description = "Write a file beside a live terminal. Supply exactly one of text or base64."
+			method.Description = "Write a file beside a live terminal, on its machine, for its program to read. Give exactly one of text or base64 (for binary). The file is removed with the terminal. Types nothing: send the returned path yourself."
 		}
 		properties := map[string]any{}
 		required := []string{}
@@ -88,13 +88,13 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 			}
 			switch {
 			case method.Name == "machine.exec" && param.Name == "input":
-				param.Schema = map[string]any{"type": []string{"string", "null"}, "description": "Text for stdin, up to 8 MB. Omit to close stdin."}
+				param.Schema = map[string]any{"type": []string{"string", "null"}, "description": "Text for its stdin, at most 8 MB. Without it, stdin is closed."}
 			case method.Name == "file.write" && param.Name == "data":
 				param.Name = "text"
-				param.Schema = map[string]any{"type": "string"}
+				param.Schema = map[string]any{"type": "string", "description": "The whole new content, as text, at most 8 MB."}
 			case method.Name == "terminal.put" && param.Name == "data":
-				properties["text"] = map[string]any{"type": []string{"string", "null"}}
-				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "Base64 without line breaks."}
+				properties["text"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a text file, at most 8 MB."}
+				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a binary file, as base64 without line breaks, at most 8 MB decoded."}
 				continue
 			}
 			herdr.RewriteRefs(param.Schema, componentPrefix, requestPrefix)

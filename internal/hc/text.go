@@ -46,7 +46,7 @@ func textParams(method string, params json.RawMessage) (json.RawMessage, error) 
 		}
 	case "file.write":
 		if text == nil {
-			return nil, fmt.Errorf("text is required")
+			return nil, fmt.Errorf("text is required (\"\" writes an empty file)")
 		}
 	case "terminal.put":
 		binary, err := take("base64")
@@ -54,7 +54,7 @@ func textParams(method string, params json.RawMessage) (json.RawMessage, error) 
 			return nil, err
 		}
 		if (text == nil) == (binary == nil) {
-			return nil, fmt.Errorf("provide exactly one of text or base64")
+			return nil, fmt.Errorf("give exactly one of text or base64")
 		}
 		if binary != nil {
 			args[wire], _ = json.Marshal(*binary)
@@ -118,7 +118,7 @@ func Readable(method string, result json.RawMessage) []string {
 	}
 	note := "[incomplete: output may be missing]"
 	if read.Why != "" {
-		note = fmt.Sprintf("[incomplete: only the screen, because its status is %s; read again once that changes]", read.Why)
+		note = fmt.Sprintf("[incomplete: only the screen, no history, because its status is %s; read again once that changes]", read.Why)
 	}
 	return []string{read.Text, note}
 }

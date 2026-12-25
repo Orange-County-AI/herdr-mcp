@@ -224,6 +224,17 @@ share a name, so one client's wait can use up the turn another client's send
 started. A failed call also carries `hc`'s `kind` and `hint`, when `hc` sends
 them.
 
+**Text and binary.** Commands, files and reads use plain text: `machine_exec`
+takes `input`, `file_write` takes `text`, and `terminal_put` takes exactly one of
+`text` or `base64`. Command output that isn't UTF-8 comes back unaltered as
+`stdout_base64` or `stderr_base64`, in place of `stdout` or `stderr`.
+`terminal_read` and `file_read` return only text, with no structured content. A
+file read starts with a line such as `[lines 1-40 of 200]`; an incomplete
+terminal read adds a note saying so, with the reason if `hc` gives one. To write
+a binary file, use `terminal_put` with `base64` for one beside a live terminal,
+removed with it. For any other path, send base64 as the `input` of a
+`machine_exec` that decodes it, such as `base64 -d > logo.png` as its `line`.
+
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
 machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are
 refused. To reach another machine, use a tool's `on` argument or a terminal

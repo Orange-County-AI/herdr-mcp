@@ -407,6 +407,6 @@ func TestStdioHCPlainText(t *testing.T) {
 	if p := call("file_write", map[string]any{"path": "example", "text": "hi"}); p["data"] != "aGk=" || p["text"] != nil {
 		t.Errorf("write params: %v", p)
 	}
-	call("terminal_read", map[string]any{"terminal": "t7"}, "building\n", "[incomplete: only the screen, because its status is working; read again once that changes]")
+	call("terminal_read", map[string]any{"terminal": "t7"}, "building\n", "[incomplete: only the screen, no history, because its status is working; read again once that changes]")
 	call("file_read", map[string]any{"path": "example"}, "[lines 1-2 of 200]\none\ntwo\n")
 }
