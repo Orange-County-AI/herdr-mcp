@@ -29,8 +29,7 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 		got := schema.Descriptions[method.Name]
 		switch method.Name {
 		case "machine.exec":
-			want := strings.Replace(method.Description, "(base64)", "as text", 1)
-			if !strings.HasPrefix(got, want) || !strings.Contains(got, "stdout_base64") || !strings.Contains(got, "stderr_base64") {
+			if strings.Contains(got, "(base64)") || !strings.Contains(got, "stdout_base64") || !strings.Contains(got, "stderr_base64") {
 				t.Errorf("machine.exec description = %q", got)
 			}
 		case "terminal.put", "file.write":

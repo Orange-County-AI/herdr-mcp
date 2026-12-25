@@ -313,10 +313,7 @@ func TestExecStreams(t *testing.T) {
 		{`{"code":2,"stdout":"w6k=","stderr":"bm8K"}`, `{"code":2,"stderr":"no\n","stdout":"é"}`},
 		{`{"stdout":"/w==","stderr":""}`, `{"stderr":"","stdout_base64":"/w=="}`},
 		{`{"stdout":"b2s=","stderr":"wA==","timed_out":true}`, `{"stderr_base64":"wA==","stdout":"ok","timed_out":true}`},
-		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr":"a","stdout":"","truncated":true}`},
-		{`{"stdout":"YeKC","stderr":"","timed_out":true}`, `{"stderr":"","stdout":"a","timed_out":true}`},
-		{`{"stdout":"YeKC","stderr":""}`, `{"stderr":"","stdout_base64":"YeKC"}`},
-		{`{"stdout":"/2HD","stderr":"","truncated":true}`, `{"stderr":"","stdout_base64":"/2HD","truncated":true}`},
+		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr_base64":"YcM=","stdout":"","truncated":true}`},
 	} {
 		fake := fakeCore(t, greetThen(func(string) string { return `"result":` + test.reply }))
 		got, err := client(t, fake.socket).Call(context.Background(), "machine.exec", nil)

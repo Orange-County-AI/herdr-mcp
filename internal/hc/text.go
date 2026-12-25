@@ -71,21 +71,10 @@ func execResult(result json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(result, &fields); err != nil {
 		return nil, err
 	}
-	cut := string(fields["truncated"]) == "true" || string(fields["timed_out"]) == "true"
 	for _, key := range []string{"stdout", "stderr"} {
 		var stream []byte
 		if err := json.Unmarshal(fields[key], &stream); err != nil {
 			return nil, fmt.Errorf("decode %s: %w", key, err)
-		}
-		// hc can stop partway through the last character.
-		if cut && len(stream) > 0 {
-			i := len(stream) - 1
-			for i > 0 && !utf8.RuneStart(stream[i]) {
-				i--
-			}
-			if !utf8.FullRune(stream[i:]) {
-				stream = stream[:i]
-			}
 		}
 		if !utf8.Valid(stream) {
 			fields[key+"_base64"] = fields[key]
