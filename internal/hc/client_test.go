@@ -451,6 +451,7 @@ func TestTaskOutcomes(t *testing.T) {
 		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable","hint":"it may have happened there; check, then retry"}}`, "null", 1},
 		{"registry", idle, `"error":{"message":"registry persistence timed out","data":{"kind":"unavailable"}}`, "null", 1},
 		{"send dropped", idle, "", "null", 1},
+		{"core changed after idle", idle, "", "false", 0},
 		{"gone", idle, "", "false", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -458,6 +459,12 @@ func TestTaskOutcomes(t *testing.T) {
 			fake := fakeCore(t, func(method string) string {
 				switch method {
 				case "hello":
+					if tt.name == "core changed after idle" {
+						if waits.Load() > 0 {
+							return `"result":{"generation":1,"core":{"id":"B"}}`
+						}
+						return `"result":{"generation":1,"core":{"id":"A"}}`
+					}
 					if connections.Add(1) == 3 && tt.name == "gone" {
 						return ""
 					}
