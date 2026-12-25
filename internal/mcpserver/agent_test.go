@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Orange-County-AI/herdr-mcp/internal/herdr"
+	"github.com/execution-associates/herdr-mcp/internal/herdr"
 	"net"
 	"path/filepath"
 	"strings"

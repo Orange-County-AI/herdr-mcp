@@ -114,7 +114,7 @@ Set `--schema-refresh 0` to disable it and go back to restart-only updates.
 second copy in `GOBIN`:
 
 ```sh
-herdr plugin install Orange-County-AI/herdr-mcp --yes
+herdr plugin install execution-associates/herdr-mcp --yes
 herdr plugin action invoke ocai.herdr-mcp.doctor
 ```
 
@@ -142,7 +142,7 @@ Use this only when you are not installing the Herdr plugin, or when you need a
 standalone stdio binary:
 
 ```sh
-go install github.com/Orange-County-AI/herdr-mcp/cmd/herdr-mcp@latest
+go install github.com/execution-associates/herdr-mcp/cmd/herdr-mcp@latest
 herdr-mcp doctor
 ```
 
@@ -154,7 +154,7 @@ otherwise targets the default session at the platform's Herdr config directory.
 Install the repository's root skill globally for supported coding agents:
 
 ```sh
-npx skills add Orange-County-AI/herdr-mcp --skill herdr-mcp -g
+npx skills add execution-associates/herdr-mcp --skill herdr-mcp -g
 ```
 
 Omit `-g` to install it only in the current project. The skill teaches agents

@@ -16,14 +16,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Orange-County-AI/herdr-mcp/internal/herdr"
-	"github.com/Orange-County-AI/herdr-mcp/internal/httptransport"
-	"github.com/Orange-County-AI/herdr-mcp/internal/mcpserver"
-	"github.com/Orange-County-AI/herdr-mcp/internal/service"
+	"github.com/execution-associates/herdr-mcp/internal/herdr"
+	"github.com/execution-associates/herdr-mcp/internal/httptransport"
+	"github.com/execution-associates/herdr-mcp/internal/mcpserver"
+	"github.com/execution-associates/herdr-mcp/internal/service"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "0.6.0"
+const version = "0.6.1"
 
 // schemaLoadBudget caps how long a degraded start waits on the Herdr binary
 // before falling back to the cached schema.
