@@ -190,7 +190,7 @@ func TestShot(t *testing.T) {
 }
 
 func TestChildKeepsOutputOpen(t *testing.T) {
-	c := client(t, Options{}, `sleep 1 &
+	c := client(t, Options{Timeout: 100 * time.Millisecond}, `sleep 1 &
 printf '%s' '{"ok":true}'`)
 	if got := call(t, c, "ls", nil, false).(*mcp.TextContent).Text; got != `{"ok":true}` {
 		t.Fatal(got)

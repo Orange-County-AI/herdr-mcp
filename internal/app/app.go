@@ -173,6 +173,9 @@ func (o Options) call(ctx context.Context, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return out, nil
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if args[0] == "do" {
 			return nil, fmt.Errorf("herdr-app gave no answer within %s, so %s may still have happened. Check herdr_app_ls and herdr_app_status before repeating it.", o.Timeout, args[1])
@@ -181,9 +184,6 @@ func (o Options) call(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	}
-	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
-		return out, nil
 	}
 	if cmd.Process == nil {
 		return nil, fmt.Errorf("could not start herdr-app: %w; install the Herdr desktop app or set HERDR_MCP_APP to its path", err)
