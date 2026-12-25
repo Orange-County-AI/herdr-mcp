@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -80,5 +83,123 @@ func TestHTTPFlagsDoNotAcceptCredentialValues(t *testing.T) {
 	}
 	if !cfg.AllowPrivate || cfg.Listen != "192.168.1.2:8091" || cfg.BearerTokenFile != "/private/secret" || cfg.TLSCertFile != "/private/cert" || cfg.TLSKeyFile != "/private/key" || *hosts != "mcp.test:8091" {
 		t.Fatal("serve flags inconsistent")
+	}
+}
+
+var policyMethods = []string{"ping", "session.snapshot", "agent.list", "agent.rename", "events.subscribe", "events.wait", "pane.read", "pane.wait_for_output", "server.stop"}
+
+// fakeHerdr writes a binary that prints a schema offering policyMethods.
+func fakeHerdr(t *testing.T) string {
+	t.Helper()
+	variants := make([]string, len(policyMethods))
+	for i, method := range policyMethods {
+		variants[i] = fmt.Sprintf(`{"properties":{"method":{"const":%q},"params":{"$ref":"#/schemas/request/$defs/Params"}}}`, method)
+	}
+	schema := `{"protocol":20,"schema_version":1,"schemas":{"request":{"oneOf":[` + strings.Join(variants, ",") + `],"$defs":{"Params":{"type":"object"}}}}}`
+	path := filepath.Join(t.TempDir(), "fake-herdr")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat <<'SCHEMA'\n"+schema+"\nSCHEMA\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The method policy is followed from the real command line and environment to
+// the tool list a stdio client receives.
+func TestStdioAppliesMethodPolicy(t *testing.T) {
+	const everything = "agent_list,agent_rename,events_wait,pane_read,pane_wait_for_output,ping,server_stop,session_snapshot"
+	const readmeAllow = "ping,session.snapshot,agent.*,events.wait,pane.read,pane.wait_for_output"
+	const readmeDeny = "agent.view.*,agent.rename"
+	const readmeTools = "agent_list,events_wait,pane_read,pane_wait_for_output,ping,session_snapshot"
+	unset := "\x00"
+	for _, test := range []struct {
+		name string
+		env  string
+		args []string
+		want string
+	}{
+		{name: "unset", env: unset, want: everything},
+		{name: "empty variable", env: "", want: everything},
+		{name: "variable", env: "pane.read, ping", want: "pane_read,ping"},
+		{name: "flag", env: unset, args: []string{"--allow-methods", "pane.*"}, want: "pane_read,pane_wait_for_output"},
+		{name: "flag beats variable", env: "ping", args: []string{"--allow-methods=pane.read"}, want: "pane_read"},
+		{name: "empty flag beats variable", env: "ping", args: []string{"--allow-methods="}, want: everything},
+		{name: "deny wins", env: "pane.*", args: []string{"--deny-methods", "pane.read"}, want: "pane_wait_for_output"},
+		{name: "README flags", env: unset, args: []string{"--allow-methods", readmeAllow, "--deny-methods", readmeDeny}, want: readmeTools},
+		{name: "README variable", env: readmeAllow, args: []string{"--deny-methods", readmeDeny}, want: readmeTools},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			binary := fakeHerdr(t)
+			root := filepath.Dir(binary)
+			args := append([]string{"--herdr-bin", binary, "--socket", filepath.Join(root, "missing.sock"), "--machines=false", "--schema-refresh=0"}, test.args...)
+			encoded, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStdioPolicyProcess$")
+			command.Env = []string{"HERDR_MCP_STDIO_POLICY_ARGS=" + string(encoded), "XDG_CACHE_HOME=" + root, "HOME=" + root, "PATH=" + os.Getenv("PATH")}
+			if test.env != unset {
+				command.Env = append(command.Env, "HERDR_MCP_ALLOW_METHODS="+test.env)
+			}
+			command.Stderr = os.Stderr
+			client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "test"}, nil)
+			session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command, TerminateDuration: time.Second}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			result, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, len(result.Tools))
+			for i, tool := range result.Tools {
+				names[i] = tool.Name
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, ","); got != test.want {
+				t.Fatalf("tools = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestStdioPolicyProcess(t *testing.T) {
+	encoded := os.Getenv("HERDR_MCP_STDIO_POLICY_ARGS")
+	if encoded == "" {
+		return
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(encoded), &args); err != nil {
+		t.Fatal(err)
+	}
+	if err := runStdio(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func TestServeRejectsBadAllowList(t *testing.T) {
+	binary := fakeHerdr(t)
+	t.Setenv("XDG_CACHE_HOME", filepath.Dir(binary))
+	// Hold the port, so that a policy which is wrongly accepted fails to listen
+	// instead of serving forever.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	args := []string{"--listen", listener.Addr().String(), "--herdr-bin", binary, "--socket", filepath.Join(filepath.Dir(binary), "missing.sock"), "--machines=false"}
+	for value, want := range map[string]string{"pane.[": "invalid method pattern", "nothing.*": "expose no Herdr API methods"} {
+		t.Setenv("HERDR_MCP_ALLOW_METHODS", value)
+		if err := runServe(args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("variable %q: %v", value, err)
+		}
+		t.Setenv("HERDR_MCP_ALLOW_METHODS", "")
+		if err := runServe(append(args, "--allow-methods", value)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("flag %q: %v", value, err)
+		}
 	}
 }

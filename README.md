@@ -465,17 +465,21 @@ The full surface includes destructive operations such as `server_stop`, `worktre
 
 ```sh
 herdr-mcp serve \
-  --allow-methods 'ping,session.snapshot,agent.*,pane.read,pane.wait_for_output' \
+  --allow-methods 'ping,session.snapshot,agent.*,events.wait,pane.read,pane.wait_for_output' \
   --deny-methods 'agent.view.*,agent.rename'
 ```
 
 Equivalent environment variables:
 
 ```dotenv
-HERDR_MCP_ALLOW_METHODS=ping,session.snapshot,agent.*,pane.read,pane.wait_for_output
+HERDR_MCP_ALLOW_METHODS=ping,session.snapshot,agent.*,events.wait,pane.read,pane.wait_for_output
 HERDR_MCP_DENY_METHODS=events.subscribe,pane.report_agent,pane.report_agent_session,pane.report_metadata,workspace.report_metadata,pane.clear_agent_authority,pane.release_agent,pane.graphics.*,server.ssh_agent.register
+```
 
-An allow list is evaluated first; the deny list always wins.
+An allow list is evaluated first; the deny list always wins. An unset or empty
+allow list exposes every method that is not denied. A malformed pattern, or a
+policy that leaves no methods, stops startup. The bridge's own `machine_list`
+tool is not a Herdr method and is not filtered; `--machines=false` removes it.
 
 ## Commands
 
