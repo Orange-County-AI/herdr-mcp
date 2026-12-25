@@ -32,6 +32,9 @@ type Client struct {
 type APIError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Only hc sets these, from its error's data; classic Herdr's reply never does.
+	Kind string `json:"-"`
+	Hint string `json:"-"`
 }
 
 func (e *APIError) Error() string {

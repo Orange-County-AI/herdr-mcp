@@ -127,11 +127,15 @@ func (c *Client) exchange(conn net.Conn, method string, params json.RawMessage, 
 	}
 	var reply struct {
 		Message string `json:"message"`
+		Data    struct {
+			Kind string `json:"kind"`
+			Hint string `json:"hint"`
+		} `json:"data"`
 	}
 	if json.Unmarshal(failure, &reply) != nil || reply.Message == "" {
 		reply.Message = string(failure)
 	}
-	return nil, &herdr.APIError{Message: reply.Message}
+	return nil, &herdr.APIError{Message: reply.Message, Kind: reply.Data.Kind, Hint: reply.Data.Hint}
 }
 
 func withCaller(params json.RawMessage, caller string) (json.RawMessage, error) {

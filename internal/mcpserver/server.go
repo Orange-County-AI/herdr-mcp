@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -359,10 +360,25 @@ func (s *Server) dispatch(ctx context.Context, method string, input map[string]a
 }
 
 func errorResult(method string, err error, notes ...string) *mcp.CallToolResult {
-	payload, _ := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"method": method,
 		"error":  err.Error(),
-	})
+	}
+	var refused *herdr.APIError
+	if errors.As(err, &refused) {
+		if refused.Kind != "" {
+			fields["kind"] = refused.Kind
+		}
+		if refused.Hint != "" {
+			fields["hint"] = refused.Hint
+		}
+		// The hint may name --force, and not every client shows its model the
+		// server instructions.
+		if refused.Kind == "blocked" {
+			notes = append(notes, "A person decides this. Use force or terminal_keys only when your user tells you the answer.")
+		}
+	}
+	payload, _ := json.Marshal(fields)
 	content := []mcp.Content{&mcp.TextContent{Text: string(payload)}}
 	for _, note := range notes {
 		content = append(content, &mcp.TextContent{Text: note})

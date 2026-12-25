@@ -168,6 +168,39 @@ func TestResultObjectReachesTheClientAsSent(t *testing.T) {
 	}
 }
 
+func TestErrorResultAddsKindAndHintOnlyWhenSent(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{
+			// Wrapped, as an agent method's enriched error is.
+			fmt.Errorf("%w; more", &herdr.APIError{Message: "no terminal t9", Kind: "not_found", Hint: "see hc ls"}),
+			`{"error":"no terminal t9; more","hint":"see hc ls","kind":"not_found","method":"terminal.get"}`,
+		},
+		{
+			&herdr.APIError{Message: "boom", Kind: "internal"},
+			`{"error":"boom","kind":"internal","method":"terminal.get"}`,
+		},
+		{
+			&herdr.APIError{Message: "t7 is blocked", Kind: "blocked", Hint: "answer it, or --force"},
+			`{"error":"t7 is blocked","hint":"answer it, or --force","kind":"blocked","method":"terminal.get"}` +
+				"\n[next block]\nA person decides this. Use force or terminal_keys only when your user tells you the answer.",
+		},
+		// Classic Herdr's errors and the bridge's own.
+		{&herdr.APIError{Code: "pane_not_found", Message: "gone"}, `{"error":"pane_not_found: gone","method":"terminal.get"}`},
+		{fmt.Errorf("the outcome is unknown"), `{"error":"the outcome is unknown","method":"terminal.get"}`},
+	} {
+		var blocks []string
+		for _, content := range errorResult("terminal.get", test.err).Content {
+			blocks = append(blocks, content.(*mcp.TextContent).Text)
+		}
+		if got := strings.Join(blocks, "\n[next block]\n"); got != test.want {
+			t.Errorf("result = %s, want %s", got, test.want)
+		}
+	}
+}
+
 // bridgeSchemaWithLinkResolve is bridgeSchema plus one method, at the SAME
 // protocol number. This is the production failure in miniature: Herdr 0.9.1
 // added pane.link.resolve inside protocol 22, so a bridge comparing only
