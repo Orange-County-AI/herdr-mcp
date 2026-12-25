@@ -231,12 +231,12 @@ func TestCloseDuringTerminalPoll(t *testing.T) {
 }
 
 func TestTerminalAddress(t *testing.T) {
-	for _, addr := range []string{"t1", "t10", "t9s", "box/t1kc", "0._-/t100", strings.Repeat("a", 32) + "/t9zz"} {
+	for _, addr := range []string{"t1", "t10", "t9s", "t1000", "box/t1kc", "0._-/t100", strings.Repeat("a", 32) + "/t9zz"} {
 		if !terminalAddress.MatchString(addr) {
 			t.Errorf("rejected valid address %q", addr)
 		}
 	}
-	for _, addr := range []string{"reviewer", "t0", "t01", "t1a", "t1000", "Box/t1", "-box/t1", strings.Repeat("a", 33) + "/t1"} {
+	for _, addr := range []string{"reviewer", "t0", "t01", "t1a", "Box/t1", "-box/t1", strings.Repeat("a", 33) + "/t1"} {
 		if terminalAddress.MatchString(addr) {
 			t.Errorf("accepted invalid address %q", addr)
 		}

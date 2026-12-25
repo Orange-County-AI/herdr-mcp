@@ -17,7 +17,7 @@ import (
 const terminalEventName = "terminal.status"
 const terminalBuffer = 1000
 
-var terminalAddress = regexp.MustCompile(`^([a-z0-9][a-z0-9_.-]{0,31}/)?t[1-9][0-9bcdfghjkmnpqrstvwxyz]{0,2}$`)
+var terminalAddress = regexp.MustCompile(`^([a-z0-9][a-z0-9_.-]{0,31}/)?t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
 
 func terminalDescriptor() eventDescriptor {
 	text := map[string]any{"type": "string"}
