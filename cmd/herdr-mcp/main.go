@@ -306,7 +306,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 	flags.StringVar(&common.herdrBinary, "herdr-bin", envDefault("HERDR_BIN", "herdr"), "Herdr binary used to load the API schema")
 	flags.StringVar(&common.denyMethods, "deny-methods", envDefault("HERDR_MCP_DENY_METHODS", defaultDenyMethods), "comma-separated method globs to omit")
 	flags.IntVar(&common.concurrency, "max-concurrent", envInt("HERDR_MCP_MAX_CONCURRENT", 8), "simultaneous Herdr calls; further calls queue")
-	flags.IntVar(&common.longConcurrency, "max-long-concurrent", envInt("HERDR_MCP_MAX_LONG_CONCURRENT", 64), "simultaneous long-poll calls (agent_wait, events_wait, pane_wait_for_output, agent_prompt; with hc: terminal_run, terminal_send, terminal_put, terminal_wait, terminal_keys, terminal_interrupt, machine_exec)")
+	flags.IntVar(&common.longConcurrency, "max-long-concurrent", envInt("HERDR_MCP_MAX_LONG_CONCURRENT", 64), "simultaneous long-poll calls (agent_wait, events_wait, pane_wait_for_output, agent_prompt; with hc: terminal_run, terminal_send, terminal_put, terminal_wait, terminal_keys, machine_exec)")
 	flags.IntVar(&common.queueDepth, "queue-depth", envInt("HERDR_MCP_QUEUE_DEPTH", 256), "calls allowed to wait per lane before new ones are shed")
 	flags.DurationVar(&common.outageGrace, "outage-grace", envDuration("HERDR_MCP_OUTAGE_GRACE", 2*time.Minute), "how long a call waits for an unreachable Herdr before failing")
 	flags.BoolVar(&common.machines, "machines", envBool("HERDR_MCP_MACHINES", true), "accept a \"machine\" argument routing calls to local sessions and saved Herdr SSH machines")
@@ -376,6 +376,16 @@ func loadHC(ctx context.Context, flags commonFlags) (*herdr.Schema, herdr.Backen
 	if config.SocketFromFile {
 		if err := os.Setenv("HC_SOCKET", config.Socket); err != nil {
 			return nil, nil, fmt.Errorf("set HC_SOCKET: %w", err)
+		}
+	}
+	// hc before 0.1.23 starts its core with the launcher's environment, which
+	// its terminals inherit, so keep the bridge's settings and bearer token out
+	// of it. Everything that reads them has already run.
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "HERDR_MCP_") {
+			if err := os.Unsetenv(name); err != nil {
+				return nil, nil, fmt.Errorf("unset %s: %w", name, err)
+			}
 		}
 	}
 	schema, takesCaller, err := hc.LoadSchema(ctx, "hc")

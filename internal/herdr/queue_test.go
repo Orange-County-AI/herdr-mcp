@@ -131,9 +131,10 @@ func TestQueueKeepsLongPollsOutOfTheWorkingLane(t *testing.T) {
 	defer close(release) // before stop, which waits for the parked connections
 
 	queue := NewQueue(context.Background(), &Client{SocketPath: path}, 0)
-	// One working slot, so any long poll that lands there fills it.
+	// One working slot, so any long poll that lands there fills it. The three
+	// parked below fill their own lane.
 	queue.Concurrency = 1
-	queue.LongConcurrency = 8
+	queue.LongConcurrency = 3
 	queue.Logf = func(string, ...any) {}
 
 	for _, method := range []string{"agent.wait", "terminal.wait", "terminal.put"} {
@@ -141,18 +142,21 @@ func TestQueueKeepsLongPollsOutOfTheWorkingLane(t *testing.T) {
 	}
 	time.Sleep(150 * time.Millisecond)
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := queue.Call(context.Background(), "pane.list", nil)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("pane.list failed while long polls were parked: %v", err)
+	// terminal.interrupt waits for no person, so a program can still be stopped.
+	for _, method := range []string{"pane.list", "terminal.interrupt"} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := queue.Call(context.Background(), method, nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s failed while long polls were parked: %v", method, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s was starved by parked long polls", method)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("pane.list was starved by parked long polls")
 	}
 }
 

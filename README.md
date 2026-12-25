@@ -216,7 +216,10 @@ connection after it was sent, the error says the outcome is unknown, and the
 bridge doesn't resend it. hc tracks senders, so `terminal_wait` after your
 `terminal_send` waits for that turn. The bridge's sender name is
 `herdr-mcp:<pid>` or, for `stdio` inside a terminal of the same core, that
-terminal's ID. All clients of one `serve` share a name.
+terminal's ID. `terminal_wait` with `children` needs a `terminal` unless the
+bridge is `stdio` inside a terminal of the same core. All clients of one `serve`
+share a name, so one client's wait can use up the turn another client's send
+started.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
 machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are

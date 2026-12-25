@@ -32,7 +32,7 @@ func hcEnvironment(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\n[ \"$*\" = schema ] || exit 1\necho \"$HC_SOCKET\" > '" + root + "/schema-socket'\ncat '" + fixture + "'\n"
+	script := "#!/bin/sh\n[ \"$*\" = schema ] || exit 1\necho \"$HC_SOCKET\" > '" + root + "/schema-socket'\necho \"${HERDR_MCP_BEARER_TOKEN+seen}\" > '" + root + "/schema-token'\ncat '" + fixture + "'\n"
 	if err := os.WriteFile(filepath.Join(root, "hc"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +266,23 @@ func TestBackendHCDenySettingsOnlyAdd(t *testing.T) {
 				t.Errorf("tools = %v", methods)
 			}
 		})
+	}
+}
+
+// hc before 0.1.23 starts its core with `hc schema`'s environment, which that
+// core's terminals inherit.
+func TestBackendHCKeepsItsBearerTokenFromHC(t *testing.T) {
+	root := hcEnvironment(t)
+	t.Setenv("HERDR_MCP_BEARER_TOKEN", "x")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveHC(ctx, t)
+	seen, err := os.ReadFile(filepath.Join(root, "schema-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(seen)) != "" {
+		t.Fatal("hc schema saw HERDR_MCP_BEARER_TOKEN")
 	}
 }
 

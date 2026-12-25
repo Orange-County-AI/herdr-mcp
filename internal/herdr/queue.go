@@ -41,14 +41,15 @@ var longPollMethods = map[string]bool{
 	"events.wait":          true,
 	"pane.wait_for_output": true,
 
-	// hc: each can stay open for minutes, on a person or on the program.
-	"terminal.run":       true,
-	"terminal.send":      true,
-	"terminal.put":       true,
-	"terminal.wait":      true,
-	"terminal.keys":      true,
-	"terminal.interrupt": true,
-	"machine.exec":       true,
+	// hc: each can stay open for minutes, on a person or on the program. Not
+	// terminal.interrupt, which waits for no person and must still be able to
+	// stop a program when this lane is full.
+	"terminal.run":  true,
+	"terminal.send": true,
+	"terminal.put":  true,
+	"terminal.wait": true,
+	"terminal.keys": true,
+	"machine.exec":  true,
 }
 
 // ErrSaturated is returned when a lane's backlog is already full. Shedding here
