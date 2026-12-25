@@ -71,13 +71,13 @@ func TestLoadConfigFollowsHCSocketRules(t *testing.T) {
 	writeConfig(t, filepath.Join(root, "xdg"), "socket = \"/broken.sock\"\nnot toml")
 	want(filepath.Join(root, "runtime", "herdr-core", "work.sock"))
 	// hc's keys are case-sensitive, so it ignores these.
-	writeConfig(t, filepath.Join(root, "xdg"), "SOCKET = \"/other.sock\"\nWait_Timeout = 1\nMACHINE_TIMEOUT = 1\n")
+	writeConfig(t, filepath.Join(root, "xdg"), "SOCKET = \"/other.sock\"\nWait_Timeout = 600\nMACHINE_TIMEOUT = 600\n")
 	want(filepath.Join(root, "runtime", "herdr-core", "work.sock"))
 	if config := load(t); config.WaitTimeout != 180*time.Second || config.MachineTimeout != 30*time.Second {
 		t.Fatalf("miscased keys were read: %+v", config)
 	}
 	writeConfig(t, filepath.Join(root, "xdg"), "wait_timeout = 600\nmachine_timeout = 2.5\nshell = [\"sh\"]\n")
-	if config := load(t); config.WaitTimeout != 10*time.Minute || config.MachineTimeout != 2500*time.Millisecond {
+	if config := load(t); config.WaitTimeout != 10*time.Minute || config.MachineTimeout != 30*time.Second {
 		t.Fatalf("configured = %+v", config)
 	}
 	writeConfig(t, filepath.Join(root, "xdg"), `socket = "/from/xdg.sock"`)

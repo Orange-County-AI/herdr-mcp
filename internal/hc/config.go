@@ -57,11 +57,13 @@ func LoadConfig() (Config, error) {
 	}
 
 	config := Config{Socket: os.Getenv("HC_SOCKET"), WaitTimeout: defaultWaitTimeout, MachineTimeout: defaultMachineTimeout}
+	// The file only lengthens a timeout: hc waits its default when it rejects
+	// the file for a key not read here.
 	if file.WaitTimeout != nil {
-		config.WaitTimeout = seconds(*file.WaitTimeout)
+		config.WaitTimeout = max(defaultWaitTimeout, seconds(*file.WaitTimeout))
 	}
-	if file.MachineTimeout != nil && seconds(*file.MachineTimeout) > 0 {
-		config.MachineTimeout = seconds(*file.MachineTimeout)
+	if file.MachineTimeout != nil {
+		config.MachineTimeout = max(defaultMachineTimeout, seconds(*file.MachineTimeout))
 	}
 	if config.Socket == "" {
 		config.Socket, config.SocketFromFile = file.Socket, file.Socket != ""

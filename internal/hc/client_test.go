@@ -222,7 +222,7 @@ func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
 func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
 	root := isolate(t)
 	configure := func(content string) { writeConfig(t, filepath.Join(root, ".config"), content) }
-	configure("wait_timeout = 60\nmachine_timeout = 30\n")
+	configure("wait_timeout = 240\nmachine_timeout = 30\n")
 	c := &Client{Config: load(t)}
 	const base = 75 * time.Second
 	for _, test := range []struct {
@@ -235,9 +235,9 @@ func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
 		{"terminal.keys", `{}`, base + 15*time.Minute},
 		{"terminal.put", `{}`, base + 15*time.Minute},
 		{"terminal.run", `{}`, base + 15*time.Minute},
-		{"terminal.wait", `{}`, base + time.Minute},
+		{"terminal.wait", `{}`, base + 4*time.Minute},
 		{"terminal.wait", `{"timeout":2.5}`, base + 2500*time.Millisecond},
-		{"terminal.send", `{"wait":true}`, base + 16*time.Minute},
+		{"terminal.send", `{"wait":true}`, base + 19*time.Minute},
 		{"terminal.run", `{"wait":true,"timeout":600}`, base + 25*time.Minute},
 		{"machine.exec", `{}`, base + time.Minute},
 		{"machine.exec", `{"timeout":600}`, base + 10*time.Minute},
@@ -253,5 +253,11 @@ func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
 	configure("wait_timeout = 900\nmachine_timeout = 60\n")
 	if got, want := c.budget("terminal.wait", nil), 135*time.Second+15*time.Minute; got != want {
 		t.Fatalf("after a config change = %s, want %s", got, want)
+	}
+	// hc drops the whole file for a bad value in any other key and then waits
+	// its default, so a low value must not shorten the budget.
+	configure("wait_timeout = 10\nmachine_timeout = 1\nshell = \"sh\"\n")
+	if got, want := c.budget("terminal.wait", nil), base+3*time.Minute; got != want {
+		t.Fatalf("with low configured timeouts = %s, want %s", got, want)
 	}
 }
