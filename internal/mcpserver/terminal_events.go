@@ -205,7 +205,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	} else {
 		check(scope, info)
 	}
-	if len(machines) > 0 && !s.connected(ctx, machines) {
+	if info.Gone && strings.Contains(scope, "/") || len(machines) > 0 && !s.connected(ctx, machines) {
 		result.Truncated = true
 	}
 	if (!known || info.Gone) && !result.Truncated && len(result.Events) == 0 {

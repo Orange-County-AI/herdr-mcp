@@ -147,16 +147,17 @@ func TestTerminalGone(t *testing.T) {
 	children := h.poll("children", nil, 0, false)
 	h.report(herdr.TerminalUpdate{Members: map[string]herdr.TerminalInfo{"t1": {}, "box/t3": {Parent: "t1", Finished: true}}})
 	page := h.poll("box/t3", nil, 0, false)
-	h.report(herdr.TerminalUpdate{Gap: true, Members: map[string]herdr.TerminalInfo{"t1": {}, "box/t3": {Parent: "t1", Finished: true, Gone: true}}})
+	h.report(herdr.TerminalUpdate{Gap: true, Members: map[string]herdr.TerminalInfo{"t1": {}, "t2": {Gone: true}, "box/t3": {Parent: "t1", Finished: true, Gone: true}}})
 	h.machines = `{"machines":[{"name":"box","state":"connecting"}]}`
 	page = h.poll("box/t3", &page.Cursor, 0, true)
 	h.poll("box/t3", &page.Cursor, 0, true)
 	children = h.poll("children", &children.Cursor, 0, true)
 	h.poll("children", &children.Cursor, 0, true)
 	for _, h.machines = range []string{`{"machines":[{"name":"box","state":"connected"}]}`, `{"machines":[]}`} {
-		h.reject(terminalParams("box/t3", &page.Cursor), codeNotFound)
+		h.poll("box/t3", &page.Cursor, 0, true)
 		h.poll("children", &children.Cursor, 0, false)
 	}
+	h.reject(terminalParams("t2", nil), codeNotFound)
 }
 
 func TestTerminalPaging(t *testing.T) {

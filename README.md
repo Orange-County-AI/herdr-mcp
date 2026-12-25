@@ -671,7 +671,8 @@ affected scope gets it when `maxAgeMs` excluded events, a terminal was removed
 before its end was heard, a terminal first appeared already finished, lost,
 `idle`, `done`, `blocked` or `error`, or a remote terminal changed while its machine
 was disconnected. Every poll says it while a machine with an unfinished or missing
-terminal in scope is disconnected or can't be checked.
+terminal in scope is disconnected or can't be checked, or when hc no longer lists
+the one remote terminal you’re polling after a reconnect.
 
 Without `truncated`, you can still miss a remote outage hc hasn't noticed (about
 45 s by default), a child both started and removed during an outage, or a hung
