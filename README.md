@@ -195,7 +195,8 @@ herdr-mcp stdio --backend hc
 > every machine `hc` has added. Unauthenticated, `serve` accepts any local process.
 
 **Tools and policy.** Tools come from `hc schema`, one per method:
-`terminal.list` becomes `terminal_list`. Five are off: `server.stop`,
+`terminal.list` becomes `terminal_list`. Only the `herdr_app_*` tools, under
+"Desktop window" below, don't. Five hc methods are off: `server.stop`,
 `server.restart`, `machine.add`, `machine.rename` and `machine.rm`.
 `--deny-methods` and `HERDR_MCP_DENY_METHODS` only add to them. To turn some on,
 name each exactly in `HERDR_MCP_HC_ENABLE_METHODS` (comma-separated, no globs),
@@ -238,6 +239,36 @@ resending). With `on`, even naming this machine, a template takes its task in
 `argv`, after its name. `wait` is refused with `task` except for a template
 without `on`. `task` is offered only while `templates_list`, `terminal_wait` and
 `terminal_send` are.
+
+**Desktop window.** To let an agent see and arrange the Herdr desktop app's
+window, start the bridge on the machine where that window is open:
+
+```sh
+herdr-mcp stdio --backend hc --app-tools
+```
+
+These tools are off by default; `serve` and classic Herdr refuse the flag.
+`herdr_app_ls` lists spaces, tabs, terminals and pane IDs. `herdr_app_status`
+shows the layout, focus and any errors. `herdr_app_commands` lists the app's
+commands and, under `allowed`, those an agent may run. `herdr_app_do` runs one,
+and the window changes at once. `herdr_app_shot` returns a screenshot of
+everything in the window, even if you deny `terminal.read`.
+
+An agent can create, name, move and select spaces and tabs, arrange panes, show
+terminals and agents, and switch or adjust layouts. Through these tools it can't
+close anything, type or paste, load mods or change the app. The allowed list is
+fixed, and method patterns don't hide these five tools.
+
+The `argv` and `task` arguments start programs, so both are refused unless your
+method policy offers `terminal.run`; `task` also needs `terminal_run` to offer it.
+**Denying `terminal.run` alone doesn't stop programs:** an agent can still open a
+tab with a plain shell, then type into it with `terminal_send`.
+
+The bridge runs `herdr-app` from `PATH`, or the binary named in `HERDR_MCP_APP`.
+If your app uses `HERDR_APP_HOME`, give the bridge the same value so it finds that
+window. If the app is missing or its window is closed, only these tools fail.
+Each call gets 30 s. If `herdr_app_do` times out, the command may still have
+happened, so check `herdr_app_ls` before repeating it.
 
 **Text and binary.** Commands, files and reads use plain text: `machine_exec`
 takes `input`, `file_write` `text`, and `terminal_put` `text` or `base64`.
@@ -580,6 +611,8 @@ Common configuration:
 | `--allow-methods` | `HERDR_MCP_ALLOW_METHODS` | all methods |
 | `--deny-methods` | `HERDR_MCP_DENY_METHODS` | internal reporting, graphics, and `events.subscribe` |
 | environment only (`--backend hc`) | `HERDR_MCP_HC_ENABLE_METHODS` | unset |
+| `--app-tools` (`stdio --backend hc`) | none | `false` |
+| environment only (`--app-tools`) | `HERDR_MCP_APP` | `herdr-app` |
 | `--listen` | `HERDR_MCP_LISTEN` | `127.0.0.1:8091` |
 | `--require-auth` | none (generated authenticated service invariant) | `false` |
 | `--allow-private` | `HERDR_MCP_ALLOW_PRIVATE` | `false` |
