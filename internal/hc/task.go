@@ -47,7 +47,7 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 		}
 	}
 	if string(args["wait"]) == "true" {
-		return nil, errors.New("wait works with task only for a template on this machine; leave it out, then call terminal_wait")
+		return nil, errors.New("nothing was started: with task, wait works only for a template on this machine; retry without wait, then call terminal_wait")
 	}
 	raw, err := run()
 	if err != nil {
@@ -65,9 +65,9 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	var first map[string]any
 	switch {
 	case result["template"] != nil && string(result["template"]) != "null":
-		first = notTyped("argv[0] is a template on that machine, so it started without this task; read the screen, then use terminal_send")
+		first = notTyped("argv[0] is a template on that machine, so it started without the task; read the screen, then send the task with terminal_send")
 	case address == "":
-		first = notTyped("terminal.run returned no address")
+		first = notTyped("hc returned no address to send the task to")
 	default:
 		first = c.firstMessage(ctx, address, task)
 	}
@@ -83,7 +83,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 	deadline := time.Now().Add(time.Minute)
 	for remaining := 60.0; ; remaining = time.Until(deadline).Seconds() {
 		if remaining <= 0 {
-			return notTyped("the readiness wait timed out")
+			return notTyped("the agent did not report ready within 60 s")
 		}
 		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
 		raw, err := c.Call(ctx, "terminal.wait", params)
@@ -103,7 +103,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 		if wait.Status == "" {
 			wait.Status = "null"
 		}
-		return notTyped(fmt.Sprintf("not typed: the readiness wait ended with reason %s, status %s", wait.Reason, wait.Status))
+		return notTyped(fmt.Sprintf("the agent did not report ready: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
 	}
 
 	params, _ := json.Marshal(map[string]string{"terminal": address, "text": task})
