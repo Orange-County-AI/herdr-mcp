@@ -71,11 +71,30 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		if strings.HasPrefix(method.Name, "terminal.put_") {
 			continue
 		}
+		switch method.Name {
+		case "machine.exec":
+			method.Description = "Run a command with optional text input. Non-UTF-8 output uses stdout_base64 or stderr_base64."
+		case "file.write":
+			method.Description = "Write a text file, creating missing folders."
+		case "terminal.put":
+			method.Description = "Write a file beside a live terminal. Supply exactly one of text or base64."
+		}
 		properties := map[string]any{}
 		required := []string{}
 		for _, param := range method.Params {
 			if param.Name == "caller" {
 				takesCaller[method.Name] = true
+				continue
+			}
+			switch {
+			case method.Name == "machine.exec" && param.Name == "input":
+				param.Schema = map[string]any{"type": []string{"string", "null"}, "description": "Text for stdin, up to 8 MB. Omit to close stdin."}
+			case method.Name == "file.write" && param.Name == "data":
+				param.Name = "text"
+				param.Schema = map[string]any{"type": "string"}
+			case method.Name == "terminal.put" && param.Name == "data":
+				properties["text"] = map[string]any{"type": []string{"string", "null"}}
+				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "Base64 without line breaks."}
 				continue
 			}
 			herdr.RewriteRefs(param.Schema, componentPrefix, requestPrefix)

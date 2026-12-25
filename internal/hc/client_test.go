@@ -23,7 +23,8 @@ import (
 type core struct {
 	socket string
 	mu     sync.Mutex
-	seen   []string // one "connection:method" per request
+	params json.RawMessage // last request
+	seen   []string        // one "connection:method" per request
 }
 
 func fakeCore(t *testing.T, reply func(method string) string) *core {
@@ -57,6 +58,7 @@ func fakeCore(t *testing.T, reply func(method string) string) *core {
 					var request herdr.Request
 					_ = json.Unmarshal(line, &request)
 					fake.mu.Lock()
+					fake.params = request.Params
 					fake.seen = append(fake.seen, fmt.Sprintf("%d:%s", connection, request.Method))
 					fake.mu.Unlock()
 					answer := reply(request.Method)
@@ -264,5 +266,76 @@ func TestBudgetOutlastsHCsOwnBound(t *testing.T) {
 	configure("wait_timeout = 10\nmachine_timeout = 1\nshell = \"sh\"\n")
 	if got, want := c.budget("terminal.wait", nil), base+3*time.Minute; got != want {
 		t.Fatalf("with low configured timeouts = %s, want %s", got, want)
+	}
+}
+
+func TestTextParams(t *testing.T) {
+	fake := fakeCore(t, greetThen(func(string) string { return `"result":{"stdout":"","stderr":""}` }))
+	c := client(t, fake.socket)
+	for _, test := range []struct{ method, args, want string }{
+		{"machine.exec", `{}`, `{}`},
+		{"machine.exec", `{"input":null}`, `{"input":null}`},
+		{"machine.exec", `{"input":""}`, `{"input":""}`},
+		{"machine.exec", `{"input":123}`, ""},
+		{"file.write", `{"text":""}`, `{"data":""}`},
+		{"file.write", `{"text":null}`, ""},
+		{"file.write", `{"text":false}`, ""},
+		{"file.write", `{}`, ""},
+		{"terminal.put", `{"text":null,"base64":"/w=="}`, `{"data":"/w=="}`},
+		{"terminal.put", `{"text":"é","base64":null}`, `{"data":"w6k="}`},
+		{"terminal.put", `{"text":""}`, `{"data":""}`},
+		{"terminal.put", `{"base64":2}`, ""},
+		{"terminal.put", `{"text":"","base64":""}`, ""},
+		{"terminal.put", `{}`, ""},
+	} {
+		t.Run(test.method+test.args, func(t *testing.T) {
+			before := len(fake.requests())
+			_, err := c.Call(context.Background(), test.method, json.RawMessage(test.args))
+			if test.want == "" {
+				if err == nil || len(fake.requests()) != before {
+					t.Errorf("expected rejection before sending, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if string(fake.params) != test.want {
+				t.Errorf("params = %s, want %s", fake.params, test.want)
+			}
+		})
+	}
+}
+
+func TestExecStreams(t *testing.T) {
+	for _, test := range []struct{ reply, want string }{
+		{`{"code":2,"stdout":"w6k=","stderr":"bm8K"}`, `{"code":2,"stderr":"no\n","stdout":"é"}`},
+		{`{"stdout":"/w==","stderr":""}`, `{"stderr":"","stdout_base64":"/w=="}`},
+		{`{"stdout":"b2s=","stderr":"wA==","timed_out":true}`, `{"stderr_base64":"wA==","stdout":"ok","timed_out":true}`},
+		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr_base64":"YcM=","stdout":"","truncated":true}`},
+	} {
+		fake := fakeCore(t, greetThen(func(string) string { return `"result":` + test.reply }))
+		got, err := client(t, fake.socket).Call(context.Background(), "machine.exec", nil)
+		if err != nil || string(got) != test.want {
+			t.Errorf("exec = %s, %v, want %s", got, err, test.want)
+		}
+	}
+}
+
+func TestReadable(t *testing.T) {
+	for _, test := range []struct {
+		method, result string
+		want           []string
+	}{
+		{"terminal.read", `{"text":"done\n","complete":true}`, []string{"done\n"}},
+		{"terminal.read", `{"text":"wait","complete":false,"why":"blocked"}`, []string{"wait", "[incomplete: only the screen, because its status is blocked; read again once that changes]"}},
+		{"terminal.read", `{"text":"","complete":false}`, []string{"", "[incomplete: output may be missing]"}},
+		{"file.read", `{"text":"","first":1,"last":0,"lines":0}`, []string{"[lines 1-0 of 0]\n"}},
+	} {
+		if got := Readable(test.method, json.RawMessage(test.result)); !slices.Equal(got, test.want) {
+			t.Errorf("%s: %q, want %q", test.method, got, test.want)
+		}
 	}
 }

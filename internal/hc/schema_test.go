@@ -41,6 +41,31 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 			t.Fatalf("%s is missing", name)
 		}
 	}
+	for _, test := range []struct {
+		name     string
+		args     []string
+		required []any
+	}{
+		{"machine_exec", []string{"input"}, nil},
+		{"file_write", []string{"text"}, []any{"text", "path"}},
+		{"terminal_put", []string{"text", "base64"}, []any{"name", "terminal"}},
+	} {
+		input := tools[test.name].InputSchema
+		props := input["properties"].(map[string]any)
+		required, _ := input["required"].([]any)
+		if props["data"] != nil || !slices.Equal(required, test.required) {
+			t.Errorf("%s input = %v", test.name, input)
+		}
+		for _, arg := range test.args {
+			if props[arg] == nil {
+				t.Errorf("%s missing %s", test.name, arg)
+			}
+		}
+		encoded, _ := json.Marshal(input)
+		if test.name != "terminal_put" && strings.Contains(string(encoded), "base64") {
+			t.Errorf("%s input = %s", test.name, encoded)
+		}
+	}
 	// No deny list brings back what the bridge never offers.
 	all, err := schema.Methods(nil, nil)
 	if err != nil {
