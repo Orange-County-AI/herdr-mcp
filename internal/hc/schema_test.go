@@ -19,7 +19,7 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	methods, err := schema.Methods(nil, strings.Split(DefaultDenyMethods, ","))
+	methods, err := schema.Methods(nil, DefaultDenyMethods)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 			t.Fatalf("%s input = %s", method.Method, input)
 		}
 	}
-	for _, name := range []string{"hello", "rpc_discover", "server_stop", "server_restart", "machine_add", "machine_rename", "machine_rm"} {
+	for _, name := range []string{"server_stop", "server_restart", "machine_add", "machine_rename", "machine_rm"} {
 		if _, present := tools[name]; present {
 			t.Fatalf("%s should be left out", name)
 		}
@@ -41,13 +41,14 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 			t.Fatalf("%s is missing", name)
 		}
 	}
-	// No deny list brings back what a plain connection cannot serve.
+	// No deny list brings back what the bridge never offers.
 	all, err := schema.Methods(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range all {
-		if method.Method == "events.subscribe" || method.Method == "terminal.attach" || method.Method == "terminal.put_begin" {
+		switch method.Method {
+		case "hello", "rpc.discover", "events.subscribe", "terminal.attach", "terminal.put_begin":
 			t.Fatalf("%s was generated", method.Method)
 		}
 	}

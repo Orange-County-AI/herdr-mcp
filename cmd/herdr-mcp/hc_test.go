@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func hcEnvironment(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(root, "hc"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"HC_SESSION", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HERDR_MCP_DENY_METHODS"} {
+	for _, name := range []string{"HC_SESSION", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HERDR_MCP_DENY_METHODS", "HERDR_MCP_HC_ENABLE_METHODS"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -177,43 +178,94 @@ func TestStdioBackendHC(t *testing.T) {
 	}
 }
 
-// serve builds the same runtime without stdio's identity, so it is its own
-// caller, and an operator's deny list replaces hc's.
-func TestServeBackendHCSendsItsOwnCallerAndHonoursItsPolicy(t *testing.T) {
-	root := hcEnvironment(t)
-	requests := fakeCore(t, filepath.Join(root, "hc.sock"))
-	t.Setenv("HC_TERMINAL_ID", "t3")
-	t.Setenv("HERDR_MCP_DENY_METHODS", "file.*")
+// serveHC builds the runtime as `serve --backend hc` does, and lists the methods
+// it offers.
+func serveHC(ctx context.Context, t *testing.T, arguments ...string) (*runtimeBundle, *commonFlags, map[string]bool) {
+	t.Helper()
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	common := addCommonFlags(flags)
 	addBackendFlag(flags, common)
-	if err := flags.Parse([]string{"--backend", "hc"}); err != nil {
+	if err := flags.Parse(append([]string{"--backend", "hc"}, arguments...)); err != nil {
 		t.Fatal(err)
 	}
 	if err := selectBackend(flags, common); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	bundle, err := buildRuntime(ctx, *common, false)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if bundle.Machines != nil || common.schemaRefresh != 0 {
-		t.Fatal("hc got classic machine routing or schema refresh")
 	}
 	methods := map[string]bool{}
 	for _, method := range bundle.Server.Methods {
 		methods[method.Method] = true
 	}
-	if methods["file.write"] || !methods["server.stop"] {
-		t.Fatalf("the operator's deny list did not replace hc's: %v", methods)
+	return bundle, common, methods
+}
+
+// serve builds the same runtime without stdio's identity, so it is its own
+// caller, and an operator's deny list adds to hc's.
+func TestServeBackendHCSendsItsOwnCallerAndHonoursItsPolicy(t *testing.T) {
+	root := hcEnvironment(t)
+	requests := fakeCore(t, filepath.Join(root, "hc.sock"))
+	t.Setenv("HC_TERMINAL_ID", "t3")
+	t.Setenv("HERDR_MCP_DENY_METHODS", "file.*")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bundle, common, methods := serveHC(ctx, t)
+	if bundle.Machines != nil || common.schemaRefresh != 0 {
+		t.Fatal("hc got classic machine routing or schema refresh")
+	}
+	if methods["file.write"] || methods["server.stop"] {
+		t.Fatalf("the operator's deny list did not add to hc's: %v", methods)
 	}
 	if _, err := bundle.Queue.Call(ctx, "terminal.send", json.RawMessage(`{"terminal":"t7","text":"hi"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if params := (<-requests)["params"].(map[string]any); params["caller"] != fmt.Sprintf("herdr-mcp:%d", os.Getpid()) {
 		t.Fatalf("serve caller: %v", params)
+	}
+}
+
+// A deny setting written for something else must not turn on stopping the core
+// or changing its machines.
+func TestBackendHCDenySettingsOnlyAdd(t *testing.T) {
+	guarded := []string{"server.stop", "server.restart", "machine.add", "machine.rename", "machine.rm"}
+	for name, test := range map[string]struct {
+		environment map[string]string
+		arguments   []string
+		offered     []string // of the guarded methods
+		noFileWrite bool
+	}{
+		// The README's classic example is the classic default.
+		"classic's deny value": {environment: map[string]string{"HERDR_MCP_DENY_METHODS": defaultDenyMethods}},
+		"set but empty":        {environment: map[string]string{"HERDR_MCP_DENY_METHODS": ""}},
+		"an unrelated flag":    {arguments: []string{"--deny-methods", "file.*"}, noFileWrite: true},
+		"one enabled": {
+			environment: map[string]string{"HERDR_MCP_HC_ENABLE_METHODS": "server.stop"},
+			offered:     []string{"server.stop"},
+		},
+		"no globs, and a deny pattern beats an enabled name": {
+			environment: map[string]string{"HERDR_MCP_HC_ENABLE_METHODS": "server.*, server.stop"},
+			arguments:   []string{"--deny-methods", "server.stop"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hcEnvironment(t)
+			for variable, value := range test.environment {
+				t.Setenv(variable, value)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, _, methods := serveHC(ctx, t, test.arguments...)
+			for _, method := range guarded {
+				if methods[method] != slices.Contains(test.offered, method) {
+					t.Errorf("%s offered = %t", method, methods[method])
+				}
+			}
+			if !methods["terminal.list"] || methods["file.write"] == test.noFileWrite {
+				t.Errorf("tools = %v", methods)
+			}
+		})
 	}
 }
 

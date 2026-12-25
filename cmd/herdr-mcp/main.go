@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -315,7 +316,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 }
 
 func addBackendFlag(flags *flag.FlagSet, common *commonFlags) {
-	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to use: herdr, or hc (herdr-core; runs hc from PATH and has its own default for --deny-methods)")
+	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to use: herdr, or hc (herdr-core; runs hc from PATH and keeps server.stop, server.restart, machine.add, machine.rename and machine.rm off unless HERDR_MCP_HC_ENABLE_METHODS names them)")
 }
 
 // classicFlags shape only the classic backend. Each value says what hc has
@@ -338,10 +339,8 @@ func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 	default:
 		return fmt.Errorf("--backend must be herdr or hc, not %q", common.backend)
 	}
-	explicit := map[string]bool{}
 	var refused error
 	flags.Visit(func(f *flag.Flag) {
-		explicit[f.Name] = true
 		if instead, classic := classicFlags[f.Name]; classic {
 			refused = fmt.Errorf("--backend hc does not use --%s%s", f.Name, instead)
 		}
@@ -349,8 +348,13 @@ func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 	if refused != nil {
 		return refused
 	}
-	if _, set := os.LookupEnv("HERDR_MCP_DENY_METHODS"); !set && !explicit["deny-methods"] {
-		common.denyMethods = hc.DefaultDenyMethods
+	// Added to the operator's policy, so a deny setting written for something
+	// else cannot turn one of these on.
+	enabled := splitCSV(os.Getenv("HERDR_MCP_HC_ENABLE_METHODS"))
+	for _, method := range hc.DefaultDenyMethods {
+		if !slices.Contains(enabled, method) {
+			common.denyMethods += "," + method
+		}
 	}
 	// hc addresses other machines itself, and its schema is read once.
 	common.machines = false

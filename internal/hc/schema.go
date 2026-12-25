@@ -12,8 +12,9 @@ import (
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
 )
 
-// DefaultDenyMethods are left out unless the operator sets their own policy.
-const DefaultDenyMethods = "hello,rpc.discover,server.stop,server.restart,machine.add,machine.rename,machine.rm"
+// DefaultDenyMethods are denied, whatever else the operator denies, unless the
+// operator enables them by name.
+var DefaultDenyMethods = []string{"server.stop", "server.restart", "machine.add", "machine.rename", "machine.rm"}
 
 const (
 	componentPrefix = "#/components/schemas/"
@@ -60,9 +61,14 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 	takesCaller := map[string]bool{}
 	descriptions := map[string]string{}
 	for _, method := range document.Methods {
-		// Streams and pieced uploads need framed mode, which the bridge does
-		// not speak, so no deny list can bring them back.
-		if method.Name == "events.subscribe" || method.Name == "terminal.attach" || strings.HasPrefix(method.Name, "terminal.put_") {
+		// Never offered, whatever the policy. The bridge makes the handshake and
+		// reads the schema itself, and streams and pieced uploads need framed
+		// mode, which it does not speak.
+		switch method.Name {
+		case "hello", "rpc.discover", "events.subscribe", "terminal.attach":
+			continue
+		}
+		if strings.HasPrefix(method.Name, "terminal.put_") {
 			continue
 		}
 		properties := map[string]any{}

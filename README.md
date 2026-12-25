@@ -195,11 +195,12 @@ herdr-mcp stdio --backend hc
 > every machine `hc` has added. Unauthenticated, `serve` accepts any local process.
 
 **Tools and policy.** Tools come from `hc schema`, one per method:
-`terminal.list` becomes `terminal_list`. Left out by default are `hello`,
-`rpc.discover`, `server.stop`, `server.restart`, `machine.add`, `machine.rename`
-and `machine.rm`. Setting `--deny-methods` or `HERDR_MCP_DENY_METHODS`
-**replaces** that list, so a value copied from classic Herdr exposes
-`server_stop`. Streams and piecewise uploads (`events.subscribe`,
+`terminal.list` becomes `terminal_list`. Five are off: `server.stop`,
+`server.restart`, `machine.add`, `machine.rename` and `machine.rm`.
+`--deny-methods` and `HERDR_MCP_DENY_METHODS` only add to them. To turn some on,
+name each exactly in `HERDR_MCP_HC_ENABLE_METHODS` (comma-separated, no globs),
+such as `HERDR_MCP_HC_ENABLE_METHODS=server.stop`; your deny patterns still win.
+`hello`, `rpc.discover`, streams and piecewise uploads (`events.subscribe`,
 `terminal.attach`, `terminal.put_*`) are never offered.
 
 **Which core.** `hc` must be on `PATH`. The bridge picks the socket from
@@ -541,6 +542,7 @@ Common configuration:
 | `--herdr-bin` | `HERDR_BIN` | `herdr` |
 | `--allow-methods` | `HERDR_MCP_ALLOW_METHODS` | all methods |
 | `--deny-methods` | `HERDR_MCP_DENY_METHODS` | internal reporting, graphics, and `events.subscribe` |
+| environment only (`--backend hc`) | `HERDR_MCP_HC_ENABLE_METHODS` | unset |
 | `--listen` | `HERDR_MCP_LISTEN` | `127.0.0.1:8091` |
 | `--require-auth` | none (generated authenticated service invariant) | `false` |
 | `--allow-private` | `HERDR_MCP_ALLOW_PRIVATE` | `false` |
