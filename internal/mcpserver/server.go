@@ -60,6 +60,7 @@ type Server struct {
 	// Machines routes a call carrying a "machine" argument to the selected Herdr
 	// session. Nil disables routing and leaves the tool schemas local-only.
 	Machines MachineRouter
+	readable func(string, json.RawMessage) []string
 
 	// events is nil unless experimental events are enabled.
 	events *statusEvents
@@ -83,6 +84,8 @@ type Options struct {
 	Machines MachineRouter
 	// Instructions replaces the classic server instructions when set.
 	Instructions string
+	// Readable can replace a JSON result with text blocks.
+	Readable func(string, json.RawMessage) []string
 	// ExperimentalEvents adds poll-only MCP Events. Stdio only: callers that
 	// serve HTTPHandler must leave it off.
 	ExperimentalEvents bool
@@ -101,6 +104,7 @@ func New(options Options) (*Server, error) {
 		Client:   options.Client,
 		Version:  options.Version,
 		Machines: options.Machines,
+		readable: options.Readable,
 		allow:    options.Allow,
 		deny:     options.Deny,
 		toolSet:  map[string]struct{}{},
@@ -349,14 +353,19 @@ func (s *Server) dispatch(ctx context.Context, method string, input map[string]a
 	if err := json.Unmarshal(result, &object); err != nil {
 		return errorResult(method, fmt.Errorf("Herdr returned a non-object result: %w", err))
 	}
-	content := []mcp.Content{&mcp.TextContent{Text: string(result)}}
-	for _, note := range notes {
-		content = append(content, &mcp.TextContent{Text: note})
+	reply := &mcp.CallToolResult{}
+	var blocks []string
+	if s.readable != nil {
+		blocks = s.readable(method, result)
 	}
-	return &mcp.CallToolResult{
-		Content:           content,
-		StructuredContent: result,
+	if len(blocks) == 0 {
+		blocks = []string{string(result)}
+		reply.StructuredContent = result
 	}
+	for _, block := range append(blocks, notes...) {
+		reply.Content = append(reply.Content, &mcp.TextContent{Text: block})
+	}
+	return reply
 }
 
 func errorResult(method string, err error, notes ...string) *mcp.CallToolResult {

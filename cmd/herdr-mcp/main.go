@@ -431,10 +431,8 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 
 	var schema *herdr.Schema
 	var client herdr.Backend = &herdr.Client{SocketPath: flags.socket}
-	var instructions string
 	var err error
 	if flags.backend == "hc" {
-		instructions = hcInstructions
 		schema, client, err = loadHC(ctx, flags)
 		if err != nil {
 			return nil, err
@@ -496,9 +494,11 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		Allow:   splitCSV(flags.allowMethods),
 		Deny:    splitCSV(flags.denyMethods),
 
-		Instructions: instructions,
-
 		ExperimentalEvents: flags.experimentalEvents,
+	}
+	if flags.backend == "hc" {
+		options.Instructions = hcInstructions
+		options.Readable = hc.Readable
 	}
 	if flags.machines {
 		runtimeDir, dirErr := herdr.DefaultRuntimeDir()

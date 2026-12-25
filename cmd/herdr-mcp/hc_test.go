@@ -77,7 +77,14 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 					result := `{"generation":1,"version":"test"}`
 					if request["method"] != "hello" {
 						requests <- request
-						result = `{"terminals":[]}`
+						switch request["method"] {
+						case "machine.exec":
+							result = `{"stdout":"YTw+Jgo=","stderr":"","code":0}`
+						case "terminal.read":
+							result = `{"text":"building\n","complete":false,"why":"working"}`
+						default:
+							result = `{"terminals":[]}`
+						}
 					}
 					_, _ = fmt.Fprintf(conn, `{"jsonrpc":"2.0","id":%q,"result":%s}`+"\n", request["id"], result)
 				}
@@ -175,6 +182,26 @@ func TestStdioBackendHC(t *testing.T) {
 	}
 	if params := seen("machine.connect"); params["machine"] != "box" {
 		t.Fatalf("machine.connect lost its argument: %v", params)
+	}
+	if result := call("machine_exec", map[string]any{"argv": []string{"cat"}, "input": "a<>&\n"}); result.IsError || result.StructuredContent == nil {
+		t.Fatalf("machine_exec = %+v", result)
+	}
+	if params := seen("machine.exec"); params["input"] != "YTw+Jgo=" {
+		t.Fatalf("machine.exec params = %v", params)
+	}
+
+	result := call("terminal_read", map[string]any{"terminal": "t7", "lines": 10})
+	if result.IsError || result.StructuredContent != nil {
+		t.Fatalf("terminal_read = %+v", result)
+	}
+	seen("terminal.read")
+	var blocks []string
+	for _, content := range result.Content {
+		blocks = append(blocks, content.(*mcp.TextContent).Text)
+	}
+	want := []string{"building\n", "[incomplete: only the screen, no history, because its status is working; read again once that changes]"}
+	if !slices.Equal(blocks, want) {
+		t.Errorf("terminal_read = %q, want %q", blocks, want)
 	}
 }
 

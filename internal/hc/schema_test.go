@@ -19,6 +19,25 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var fixture struct {
+		Methods []struct{ Name, Description string }
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range fixture.Methods {
+		got := schema.Descriptions[method.Name]
+		switch method.Name {
+		case "machine.exec":
+			if strings.Contains(got, "(base64)") || !strings.Contains(got, "stdout_base64") || !strings.Contains(got, "stderr_base64") {
+				t.Errorf("machine.exec description = %q", got)
+			}
+		case "terminal.put", "file.write":
+			if got != method.Description {
+				t.Errorf("%s description = %q, want %q", method.Name, got, method.Description)
+			}
+		}
+	}
 	methods, err := schema.Methods(nil, DefaultDenyMethods)
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +58,33 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 	for _, name := range []string{"terminal_put", "terminal_list", "machine_exec", "file_write"} {
 		if _, present := tools[name]; !present {
 			t.Fatalf("%s is missing", name)
+		}
+	}
+	for _, test := range []struct {
+		name     string
+		args     []string
+		required []any
+	}{
+		{"machine_exec", []string{"input"}, nil},
+		{"file_write", []string{"text"}, []any{"text", "path"}},
+		{"terminal_put", []string{"text", "base64"}, []any{"name", "terminal"}},
+	} {
+		input := tools[test.name].InputSchema
+		props := input["properties"].(map[string]any)
+		required, _ := input["required"].([]any)
+		if props["data"] != nil || !slices.Equal(required, test.required) {
+			t.Errorf("%s input = %v", test.name, input)
+		}
+		for _, arg := range test.args {
+			if props[arg] == nil {
+				t.Errorf("%s missing %s", test.name, arg)
+			} else if test.name == "terminal_put" && !strings.Contains(props[arg].(map[string]any)["description"].(string), "exactly one of text or base64") {
+				t.Errorf("terminal_put %s = %v", arg, props[arg])
+			}
+		}
+		encoded, _ := json.Marshal(input)
+		if test.name != "terminal_put" && strings.Contains(string(encoded), "base64") {
+			t.Errorf("%s input = %s", test.name, encoded)
 		}
 	}
 	// No deny list brings back what the bridge never offers.
