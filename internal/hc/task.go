@@ -93,30 +93,15 @@ func notTyped(reason string) map[string]any {
 func (c *Client) firstMessage(ctx context.Context, address, task string) map[string]any {
 	// Leave time to send and return the address before a client gives up after 60 s.
 	const readyTimeout = 45 * time.Second
-	deadline := time.Now().Add(readyTimeout)
-	for remaining := readyTimeout.Seconds(); ; remaining = time.Until(deadline).Seconds() {
-		if remaining <= 0 {
-			return notTyped(fmt.Sprintf("the agent did not report idle within %g s", readyTimeout.Seconds()))
-		}
-		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
-		var wait struct{ Reason, Status string }
-		raw, err := c.Call(ctx, "terminal.wait", params)
-		if err == nil {
-			err = json.Unmarshal(raw, &wait)
-		}
-		if err != nil {
-			return notTyped("the readiness wait failed, so the task was not typed: " + taskReason(err))
-		}
-		if wait.Reason == "message" {
-			continue
-		}
-		if wait.Reason == "status" && wait.Status == "idle" {
-			break
-		}
-		if wait.Status == "" {
-			wait.Status = "null"
-		}
-		return notTyped(fmt.Sprintf("the agent did not report ready: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
+	// One deadline covers the wait and the send.
+	limit := readyTimeout + 10*time.Second
+	if c.CallTimeout != nil {
+		limit = c.CallTimeout("first_message", nil)
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if failed := c.awaitReady(ctx, address, readyTimeout); failed != nil {
+		return failed
 	}
 
 	params, _ := json.Marshal(map[string]string{"terminal": address, "text": task, "if": "idle"})
@@ -138,6 +123,35 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 	return map[string]any{"sent": true, "started": send.Started, "turn": send.Turn}
 }
 
+// awaitReady returns nil once the agent reports idle, or why the task was not typed.
+func (c *Client) awaitReady(ctx context.Context, address string, readyTimeout time.Duration) map[string]any {
+	deadline := time.Now().Add(readyTimeout)
+	for remaining := readyTimeout.Seconds(); ; remaining = time.Until(deadline).Seconds() {
+		if remaining <= 0 {
+			return notTyped(fmt.Sprintf("the agent did not report idle within %g s", readyTimeout.Seconds()))
+		}
+		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
+		var wait struct{ Reason, Status string }
+		raw, err := c.Call(ctx, "terminal.wait", params)
+		if err == nil {
+			err = json.Unmarshal(raw, &wait)
+		}
+		if err != nil {
+			return notTyped("the readiness wait failed, so the task was not typed: " + taskReason(err))
+		}
+		if wait.Reason == "message" {
+			continue
+		}
+		if wait.Reason == "status" && wait.Status == "idle" {
+			return nil
+		}
+		if wait.Status == "" {
+			wait.Status = "null"
+		}
+		return notTyped(fmt.Sprintf("the agent did not report ready: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
+	}
+}
+
 func taskReason(err error) string {
 	var api *herdr.APIError
 	if errors.As(err, &api) {
@@ -154,18 +168,27 @@ func taskReason(err error) string {
 func sendFailure(err error) map[string]any {
 	reason := taskReason(err)
 	var unavailable *herdr.UnavailableError
-	if errors.As(err, &unavailable) {
+	var api *herdr.APIError
+	if errors.As(err, &unavailable) || errors.As(err, &api) && refusedBeforeTyping(api) {
 		return notTyped(reason)
 	}
-	var api *herdr.APIError
-	if errors.As(err, &api) {
-		switch api.Kind {
-		case "status_mismatch", "blocked", "finished", "not_found", "machine_unknown", "needs_update", "invalid_params":
-			return notTyped(reason)
+	return map[string]any{"sent": nil, "reason": reason}
+}
+
+func refusedBeforeTyping(api *herdr.APIError) bool {
+	switch api.Kind {
+	case "status_mismatch", "blocked", "finished", "not_found", "machine_unknown", "needs_update", "invalid_params":
+		return true
+	case "unavailable":
+		// A lost program or an unreachable machine. Other unavailable errors can follow typing.
+		switch api.Hint {
+		case "retry after the restarted event", "hc machine ls shows when it comes back", "try again in a moment":
+			return true
 		}
-		if strings.HasPrefix(api.Hint, "nothing was typed") {
-			return notTyped(reason)
+		// The login hint differs by platform, so match the message.
+		if strings.HasSuffix(api.Message, " needs a login typed by a person") {
+			return true
 		}
 	}
-	return map[string]any{"sent": nil, "reason": reason}
+	return strings.HasPrefix(api.Hint, "nothing was typed")
 }

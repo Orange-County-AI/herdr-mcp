@@ -406,7 +406,9 @@ func TestTaskOutcomes(t *testing.T) {
 		{"refused", idle, `"error":{"message":"busy","data":{"hint":"nothing was typed; check"}}`, "false", 1},
 		{"retry", idle, starting, "true", 2},
 		{"twice", idle, starting, "false", 2},
-		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable"}}`, "null", 1},
+		{"lost program", idle, `"error":{"message":"t7 is lost, waiting for its new shell","data":{"kind":"unavailable","hint":"retry after the restarted event"}}`, "false", 1},
+		{"unreachable", idle, `"error":{"message":"box is unreachable: a different core answers there (abc)","data":{"kind":"unavailable","hint":"hc machine ls shows when it comes back"}}`, "false", 1},
+		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable","hint":"it may have happened there; check, then retry"}}`, "null", 1},
 		{"registry", idle, `"error":{"message":"registry persistence timed out","data":{"kind":"unavailable"}}`, "null", 1},
 		{"send dropped", idle, "", "null", 1},
 		{"silent", idle, "", "null", 1},
@@ -464,6 +466,58 @@ func TestTaskOutcomes(t *testing.T) {
 			}
 			if tt.want != "true" && (result.First.Reason == "" || strings.Contains(result.First.Reason, "--force")) {
 				t.Fatal(string(raw))
+			}
+		})
+	}
+}
+
+func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
+	for _, tt := range []struct{ stall, want string }{
+		{"terminal.wait", "false"},
+		{"terminal.send", "null"},
+	} {
+		t.Run(tt.stall, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			var stalled atomic.Bool
+			fake := fakeCore(t, greetThen(func(method string) string {
+				if method == tt.stall {
+					stalled.Store(true)
+					<-release
+					return ""
+				}
+				switch method {
+				case "terminal.run":
+					return `"result":{"address":"box/t7"}`
+				case "terminal.wait":
+					return `"result":{"reason":"status","status":"idle"}`
+				}
+				return ""
+			}))
+			c := client(t, fake.socket)
+			// Scale down the first-message limit and the client's 60 s deadline.
+			// Individual RPCs would otherwise outlast the client.
+			c.CallTimeout = func(method string, _ json.RawMessage) time.Duration {
+				if method == "first_message" {
+					return 200 * time.Millisecond
+				}
+				return 2 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			raw, err := c.Call(ctx, "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Address string
+				First   struct{ Sent json.RawMessage } `json:"first_message"`
+			}
+			if !stalled.Load() || json.Unmarshal(raw, &result) != nil || result.Address != "box/t7" || string(result.First.Sent) != tt.want {
+				t.Fatalf("result = %s, calls = %v", raw, fake.requests())
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("client deadline expired before address returned: %s", raw)
 			}
 		})
 	}
