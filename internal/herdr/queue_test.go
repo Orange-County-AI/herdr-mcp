@@ -142,7 +142,7 @@ func TestQueueKeepsLongPollsOutOfTheWorkingLane(t *testing.T) {
 	}
 	time.Sleep(150 * time.Millisecond)
 
-	// terminal.interrupt waits for no person, so a program can still be stopped.
+	// terminal.interrupt is normally brief, so a program can still be stopped.
 	for _, method := range []string{"pane.list", "terminal.interrupt"} {
 		done := make(chan error, 1)
 		go func() {

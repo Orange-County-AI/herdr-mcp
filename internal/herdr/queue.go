@@ -42,7 +42,7 @@ var longPollMethods = map[string]bool{
 	"pane.wait_for_output": true,
 
 	// hc: each can stay open for minutes, on a person or on the program. Not
-	// terminal.interrupt, which waits for no person and must still be able to
+	// terminal.interrupt, which is normally brief and must still be able to
 	// stop a program when this lane is full.
 	"terminal.run":  true,
 	"terminal.send": true,
