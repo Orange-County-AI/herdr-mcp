@@ -33,7 +33,21 @@ const schemaLoadBudget = 20 * time.Second
 
 const defaultDenyMethods = "events.subscribe,pane.report_agent,pane.report_agent_session,pane.report_metadata,workspace.report_metadata,pane.clear_agent_authority,pane.release_agent,pane.graphics.*,server.ssh_agent.register"
 
-const hcInstructions = "Each tool calls one herdr-core (hc) method, named with underscores for dots: terminal_list calls terminal.list."
+const hcInstructions = `Each tool calls one herdr-core (hc) method, named with underscores for dots: terminal_list calls terminal.list. A tool named here but missing from your list is off, and only the operator can enable it.
+
+Address terminals by ID (t7), name, or machine/t7 on another machine.
+
+To delegate, call terminal_run without wait, keep working, then call terminal_wait instead of polling. If it times out, wait again; if an agent's status is null, hc can't see its turns, so read its screen. With children, terminal_wait covers one parent; if yours have no parent, wait on each.
+
+hc sends a first task only for templates (templates_list): argv is the template, then the task. If first_message.sent is false, read the screen before sending it yourself; if started is false, a wait can end before the task begins, so check the screen. Start other agents without a task, call terminal_wait, check the screen, then use terminal_send.
+
+Status blocked means a person is needed: read the screen and ask your user. Don't answer for them with force or terminal_keys.
+
+terminal_list includes the user's other work. Clean up (terminal_kill, terminal_rm) only what you started, once it's no longer needed.
+
+server_stop and server_restart affect every terminal, so they are off by default. If missing, tell the user instead of finding another way; if present, use only when asked.
+
+hc's own errors carry a kind and usually a hint.`
 
 type commonFlags struct {
 	experimentalEvents bool // stdio only
