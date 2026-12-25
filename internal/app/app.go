@@ -29,7 +29,7 @@ func Register(server *mcp.Server, o Options) {
 	if o.Timeout == 0 {
 		o.Timeout = 30 * time.Second
 	}
-	allowed := map[string][]string{
+	commands := map[string][]string{
 		"space.new":     {"name", "folder", "tab", "machine", "focus", "argv", "task"},
 		"space.rename":  {"id", "name"},
 		"space.move":    {"id", "index"},
@@ -67,8 +67,9 @@ func Register(server *mcp.Server, o Options) {
 	disabled := func(key string) bool {
 		return key == "argv" && !o.Run || key == "task" && (!o.Run || !o.Task)
 	}
-	for name, keys := range allowed {
-		allowed[name] = slices.DeleteFunc(keys, disabled)
+	allowed := make(map[string][]string, len(commands))
+	for name, keys := range commands {
+		allowed[name] = slices.DeleteFunc(slices.Clone(keys), disabled)
 	}
 
 	for verb, description := range map[string]string{
@@ -96,8 +97,8 @@ func Register(server *mcp.Server, o Options) {
 	}
 
 	type input struct {
-		Command string         `json:"command"`
-		Args    map[string]any `json:"args,omitempty"`
+		Command string          `json:"command"`
+		Args    *map[string]any `json:"args,omitempty"`
 	}
 	const advice = "Runs one command listed under allowed by herdr_app_commands, in the user's open Herdr window; they see it at once. Create spaces, tabs and panes only when the user asks, and name new spaces and tabs. For something to look at later, pass focus: false to space.new or tab.new. Use IDs from herdr_app_ls: without one, most commands act on whatever is focused. To show a terminal you start with terminal_run, give it the label herdr.space=<id>."
 	add(server, "do", advice, func(ctx context.Context, in input) (*mcp.CallToolResult, error) {
@@ -105,16 +106,16 @@ func Register(server *mcp.Server, o Options) {
 		if !ok {
 			return nil, errors.New("command not allowed; see herdr_app_commands")
 		}
-		for key := range in.Args {
+		if in.Args == nil {
+			in.Args = &map[string]any{}
+		}
+		for key := range *in.Args {
+			if !slices.Contains(commands[in.Command], key) {
+				return nil, fmt.Errorf("argument not allowed; accepted arguments: %v", keys)
+			}
 			if disabled(key) {
 				return nil, errors.New("the operator's method policy disables " + key)
 			}
-			if !slices.Contains(keys, key) {
-				return nil, fmt.Errorf("argument not allowed; accepted arguments: %v", keys)
-			}
-		}
-		if in.Args == nil {
-			in.Args = map[string]any{}
 		}
 		args, err := json.Marshal(in.Args)
 		if err != nil {
@@ -130,7 +131,17 @@ func Register(server *mcp.Server, o Options) {
 
 func add[T any](server *mcp.Server, verb, description string, handle func(context.Context, T) (*mcp.CallToolResult, error)) {
 	destructive := verb == "do"
-	tool := &mcp.Tool{Name: "herdr_app_" + verb, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !destructive, DestructiveHint: &destructive}}
+	closedWorld := false
+	tool := &mcp.Tool{
+		Name:        "herdr_app_" + verb,
+		Title:       "Herdr App " + strings.ToUpper(verb[:1]) + verb[1:],
+		Description: description,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    !destructive,
+			DestructiveHint: &destructive,
+			OpenWorldHint:   &closedWorld,
+		},
+	}
 	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		result, err := handle(ctx, in)
 		if err != nil {
@@ -164,14 +175,14 @@ func (o Options) call(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := cmd.Output()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if args[0] == "do" {
-			return nil, fmt.Errorf("herdr-app gave no answer within %s, so %s may still have happened. Check herdr_app_ls before repeating it.", o.Timeout, args[1])
+			return nil, fmt.Errorf("herdr-app gave no answer within %s, so %s may still have happened. Check herdr_app_ls and herdr_app_status before repeating it.", o.Timeout, args[1])
 		}
 		return nil, fmt.Errorf("herdr-app %s gave no answer within %s", args[0], o.Timeout)
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err == nil {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return out, nil
 	}
 	if cmd.Process == nil {

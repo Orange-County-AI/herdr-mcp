@@ -268,7 +268,7 @@ The bridge runs `herdr-app` from `PATH`, or the binary named in `HERDR_MCP_APP`.
 If your app uses `HERDR_APP_HOME`, give the bridge the same value so it finds that
 window. If the app is missing or its window is closed, only these tools fail.
 Each call gets 30 s. If `herdr_app_do` times out, the command may still have
-happened, so check `herdr_app_ls` before repeating it.
+happened. Check `herdr_app_ls` and `herdr_app_status` before repeating it.
 
 **Text and binary.** Commands, files and reads use plain text: `machine_exec`
 takes `input`, `file_write` `text`, and `terminal_put` `text` or `base64`.

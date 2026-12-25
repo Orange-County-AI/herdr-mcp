@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +59,12 @@ func TestRefused(t *testing.T) {
 	for _, key := range []string{"mod", "future", "argv", "task"} {
 		call(t, c, "do", map[string]any{"command": "tab.new", "args": map[string]any{key: "demo"}}, true)
 	}
+	for _, key := range []string{"argv", "task"} {
+		args := map[string]any{"command": "space.rename", "args": map[string]any{key: "demo"}}
+		if got := call(t, c, "do", args, true).(*mcp.TextContent).Text; !strings.Contains(got, "accepted arguments: [id name]") {
+			t.Fatal(got)
+		}
+	}
 	call(t, c, "shot", map[string]string{"file": "demo"}, true)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("ran app")
@@ -79,11 +85,54 @@ esac`)
 	if err := json.Unmarshal([]byte(data), &catalogue); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalogue.Commands) != 1 || catalogue.Commands[0].Name != "future" || len(catalogue.Allowed) != 33 || !slices.Equal(catalogue.Allowed["tab.new"], []string{"name", "space", "folder", "focus", "argv"}) {
+	want := map[string][]string{
+		"space.new":     {"name", "folder", "tab", "machine", "focus", "argv"},
+		"space.rename":  {"id", "name"},
+		"space.move":    {"id", "index"},
+		"space.select":  {"index", "id"},
+		"space.next":    {},
+		"space.prev":    {},
+		"tab.new":       {"name", "space", "folder", "focus", "argv"},
+		"tab.rename":    {"id", "name"},
+		"tab.move":      {"id", "index", "by"},
+		"tab.select":    {"index", "id"},
+		"tab.settle":    {"id"},
+		"tab.unsettle":  {"id"},
+		"tab.next":      {},
+		"tab.prev":      {},
+		"pane.split":    {"direction", "pane", "argv"},
+		"pane.zoom":     {"pane"},
+		"pane.rename":   {"pane", "name"},
+		"pane.focus":    {"pane", "terminal"},
+		"pane.go":       {"direction"},
+		"pane.resize":   {"direction", "pane", "px"},
+		"pane.swap":     {"direction", "pane", "target"},
+		"terminal.open": {"folder", "place", "name", "argv"},
+		"terminal.show": {"terminal", "pane"},
+		"agent.focus":   {"terminal"},
+		"agent.select":  {"index"},
+		"agent.next":    {},
+		"agent.prev":    {},
+		"layout.switch": {"name"},
+		"layout.show":   {"id"},
+		"layout.hide":   {"id"},
+		"layout.toggle": {"id"},
+		"layout.resize": {"id", "px", "weight"},
+		"layout.select": {"stack", "child"},
+	}
+	if len(catalogue.Commands) != 1 || catalogue.Commands[0].Name != "future" || !reflect.DeepEqual(catalogue.Allowed, want) {
 		t.Fatal(data)
 	}
 	args := map[string]any{"command": "tab.new", "args": map[string]any{"name": "a b"}}
 	if got := call(t, c, "do", args, false).(*mcp.TextContent).Text; got != "do\ntab.new\n{\"name\":\"a b\"}\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestNullArgs(t *testing.T) {
+	c := client(t, Options{}, `printf '%s' "$3"`)
+	args := map[string]any{"command": "space.next", "args": nil}
+	if got := call(t, c, "do", args, false).(*mcp.TextContent).Text; got != "{}" {
 		t.Fatal(got)
 	}
 }
@@ -96,7 +145,7 @@ func TestFailures(t *testing.T) {
 		{"ls", "echo stdout; echo stderr >&2; exit 1", "stderr"},
 		{"ls", "echo stdout; exit 1", "stdout"},
 		{"ls", "exit 3", "exit status 3"},
-		{"do", "exec sleep 2", "tab.new may still have happened. Check herdr_app_ls before repeating it."},
+		{"do", "exec sleep 2", "tab.new may still have happened. Check herdr_app_ls and herdr_app_status before repeating it."},
 		{"ls", "exec sleep 2", "herdr-app ls gave no answer within 100ms"},
 	} {
 		c := client(t, Options{Timeout: 100 * time.Millisecond}, tc.script)
@@ -137,5 +186,13 @@ func TestShot(t *testing.T) {
 		if _, err := os.Stat(filepath.Dir(string(path))); !os.IsNotExist(err) {
 			t.Fatal("shot folder remains")
 		}
+	}
+}
+
+func TestChildKeepsOutputOpen(t *testing.T) {
+	c := client(t, Options{}, `sleep 1 &
+printf '%s' '{"ok":true}'`)
+	if got := call(t, c, "ls", nil, false).(*mcp.TextContent).Text; got != `{"ok":true}` {
+		t.Fatal(got)
 	}
 }
