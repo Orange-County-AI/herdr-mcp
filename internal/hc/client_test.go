@@ -488,6 +488,7 @@ func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
 				}
 				switch method {
 				case "terminal.run":
+					time.Sleep(500 * time.Millisecond)
 					return `"result":{"address":"box/t7"}`
 				case "terminal.wait":
 					return `"result":{"reason":"status","status":"idle"}`
@@ -496,10 +497,9 @@ func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
 			}))
 			c := client(t, fake.socket)
 			// Scale down the first-message limit and the client's 60 s deadline.
-			// Individual RPCs would otherwise outlast the client.
 			c.CallTimeout = func(method string, _ json.RawMessage) time.Duration {
 				if method == "first_message" {
-					return 200 * time.Millisecond
+					return 750 * time.Millisecond
 				}
 				return 2 * time.Second
 			}

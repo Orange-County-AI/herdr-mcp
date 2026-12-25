@@ -12,6 +12,7 @@ import (
 )
 
 func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (json.RawMessage, error) {
+	deadline := c.firstMessageDeadline()
 	var task string
 	if json.Unmarshal(args["task"], &task) != nil {
 		return nil, errors.New("task must be a string")
@@ -55,7 +56,6 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-
 	// Once launched, keep the address even if the core disappears. Returning
 	// an unavailable error here would let the queue launch the agent again.
 	var result map[string]json.RawMessage
@@ -80,7 +80,7 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	case address == "":
 		first = notTyped("hc returned no address to send the task to")
 	default:
-		first = c.firstMessage(ctx, address, task)
+		first = c.firstMessage(ctx, address, task, deadline)
 	}
 	result["first_message"], _ = encodeResult(first)
 	return encodeResult(result)
@@ -90,15 +90,19 @@ func notTyped(reason string) map[string]any {
 	return map[string]any{"sent": false, "reason": reason}
 }
 
-func (c *Client) firstMessage(ctx context.Context, address, task string) map[string]any {
-	// Leave time to send and return the address before a client gives up after 60 s.
-	const readyTimeout = 45 * time.Second
-	// One deadline covers the wait and the send.
-	limit := readyTimeout + 10*time.Second
+// Count lookup and launch against the 55 s budget without cancelling the launch.
+func (c *Client) firstMessageDeadline() time.Time {
+	started := time.Now()
+	limit := 55 * time.Second
 	if c.CallTimeout != nil {
 		limit = c.CallTimeout("first_message", nil)
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	return started.Add(limit)
+}
+
+func (c *Client) firstMessage(ctx context.Context, address, task string, deadline time.Time) map[string]any {
+	const readyTimeout = 45 * time.Second
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if failed := c.awaitReady(ctx, address, readyTimeout); failed != nil {
 		return failed
