@@ -219,7 +219,7 @@ func TestChangedCoreRefusesTerminalCalls(t *testing.T) {
 
 	changed.Store(true)
 	send := json.RawMessage(`{"terminal":"t7","text":"hello"}`)
-	want := fmt.Sprintf("nothing was sent: a different hc core now answers at %s, so t7 and other terminal IDs may name other terminals. Ask your user to restart herdr-mcp, then find terminals again with terminal_list", fake.socket)
+	want := fmt.Sprintf("nothing was sent: a different hc core now answers at %s, so IDs like t7 may mean other terminals. Ask your user to restart herdr-mcp, then call terminal_list", fake.socket)
 	if _, err := queue.Call(ctx, "terminal.send", send); err == nil || err.Error() != want {
 		t.Fatalf("error = %v, requests = %v", err, fake.requests())
 	}
