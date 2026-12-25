@@ -60,7 +60,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	}
 	defer conn.Close()
 	if changed && strings.HasPrefix(method, "terminal.") {
-		return nil, fmt.Errorf("nothing was sent: a different hc core now answers at %s, so IDs like t7 may mean other terminals. Ask your user to restart herdr-mcp, then call terminal_list", c.Socket())
+		return nil, fmt.Errorf("nothing was sent: a different hc core now answers at %s, so IDs like t7 may mean other terminals. Ask your user to restart herdr-mcp, and don't reuse terminal IDs from before", c.Socket())
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
