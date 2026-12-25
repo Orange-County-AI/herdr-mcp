@@ -100,7 +100,7 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 			}
 		}
 		if method.Name == "terminal.run" {
-			properties["task"] = map[string]any{"type": []string{"string", "null"}, "description": "The agent's first message. A template on this machine gets it after its own text; any other program gets it once it reports it is ready within 60 s, and only without wait. For a template on another machine, put it in argv instead. Check first_message.sent in the result: true = typed, false = not typed, null = unknown, so read the screen before resending."}
+			properties["task"] = map[string]any{"type": []string{"string", "null"}, "description": "The agent's first message. A template on this machine gets it after its own text; any other program gets it once it reports idle within 45 s, and only without wait. For a template on another machine, put it in argv instead. Check first_message.sent in the result: true = typed, false = not typed, null = unknown, so read the screen before resending."}
 		}
 		input := map[string]any{"type": "object", "properties": properties}
 		if len(required) > 0 {

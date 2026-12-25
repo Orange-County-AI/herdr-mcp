@@ -27,22 +27,39 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	if strings.TrimSpace(task) == "" {
 		return run()
 	}
-	if args["on"] == nil || string(args["on"]) == "null" {
-		raw, err := c.Call(ctx, "templates.list", json.RawMessage(`{}`))
+	lookup := func(method string, dst any) error {
+		raw, err := c.Call(ctx, method, json.RawMessage(`{}`))
+		if err == nil {
+			err = json.Unmarshal(raw, dst)
+		}
 		if err != nil {
+			return fmt.Errorf("nothing was started: %w", err)
+		}
+		return nil
+	}
+	var on string
+	if json.Unmarshal(args["on"], &on) == nil && on != "" {
+		var status struct{ Core struct{ Name, ID string } }
+		if err := lookup("server.status", &status); err != nil {
 			return nil, err
 		}
-		var list struct{ Templates []struct{ Name string } }
-		if err := json.Unmarshal(raw, &list); err != nil {
+		if on == status.Core.Name || on == status.Core.ID {
+			delete(args, "on")
+			on = ""
+		}
+	}
+	var argv []string
+	if on == "" && json.Unmarshal(args["argv"], &argv) == nil && len(argv) > 0 {
+		var list struct {
+			Templates []struct{ Name, Error string }
+		}
+		if err := lookup("templates.list", &list); err != nil {
 			return nil, err
 		}
-		var argv []string
-		if json.Unmarshal(args["argv"], &argv) == nil && len(argv) > 0 {
-			for _, t := range list.Templates {
-				if t.Name == argv[0] {
-					args["argv"], _ = json.Marshal(append(argv, task))
-					return run()
-				}
+		for _, t := range list.Templates {
+			if t.Name == argv[0] && t.Error == "" {
+				args["argv"], _ = json.Marshal(append(argv, task))
+				return run()
 			}
 		}
 	}
@@ -65,7 +82,16 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	var first map[string]any
 	switch {
 	case result["template"] != nil && string(result["template"]) != "null":
-		first = notTyped("argv[0] is a template on that machine, so it started without the task; read the screen, then send the task with terminal_send")
+		const reason = "argv[0] is a template on that machine, so it started without the task"
+		var message struct {
+			Sent   *bool
+			Reason string
+		}
+		if json.Unmarshal(result["first_message"], &message) == nil && message.Sent != nil && !*message.Sent {
+			first = notTyped(reason + "; the template's instructions were not sent either (" + message.Reason + "); do not send the task alone")
+		} else {
+			first = notTyped(reason + "; read the screen, then send the task with terminal_send")
+		}
 	case address == "":
 		first = notTyped("hc returned no address to send the task to")
 	default:
@@ -80,10 +106,12 @@ func notTyped(reason string) map[string]any {
 }
 
 func (c *Client) firstMessage(ctx context.Context, address, task string) map[string]any {
-	deadline := time.Now().Add(time.Minute)
-	for remaining := 60.0; ; remaining = time.Until(deadline).Seconds() {
+	// Leave time to send and return the address before a client gives up after 60 s.
+	const readyTimeout = 45 * time.Second
+	deadline := time.Now().Add(readyTimeout)
+	for remaining := readyTimeout.Seconds(); ; remaining = time.Until(deadline).Seconds() {
 		if remaining <= 0 {
-			return notTyped("the agent did not report ready within 60 s")
+			return notTyped(fmt.Sprintf("the agent did not report idle within %g s", readyTimeout.Seconds()))
 		}
 		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
 		raw, err := c.Call(ctx, "terminal.wait", params)
@@ -97,7 +125,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 		if wait.Reason == "message" {
 			continue
 		}
-		if wait.Reason == "status" && (wait.Status == "idle" || wait.Status == "done") {
+		if wait.Reason == "status" && wait.Status == "idle" {
 			break
 		}
 		if wait.Status == "" {
@@ -106,7 +134,7 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 		return notTyped(fmt.Sprintf("the agent did not report ready: the wait ended with reason %s, status %s", wait.Reason, wait.Status))
 	}
 
-	params, _ := json.Marshal(map[string]string{"terminal": address, "text": task})
+	params, _ := json.Marshal(map[string]string{"terminal": address, "text": task, "if": "idle"})
 	raw, err := c.Call(ctx, "terminal.send", params)
 	var api *herdr.APIError
 	if errors.As(err, &api) && strings.Contains(api.Message, "is still starting: its output has not settled") && strings.HasPrefix(api.Hint, "nothing was typed") {
@@ -147,7 +175,7 @@ func sendFailure(err error) map[string]any {
 	var api *herdr.APIError
 	if errors.As(err, &api) {
 		switch api.Kind {
-		case "blocked", "finished", "not_found", "machine_unknown", "needs_update", "invalid_params":
+		case "status_mismatch", "blocked", "finished", "not_found", "machine_unknown", "needs_update", "invalid_params":
 			return notTyped(reason)
 		}
 		if strings.HasPrefix(api.Hint, "nothing was typed") {

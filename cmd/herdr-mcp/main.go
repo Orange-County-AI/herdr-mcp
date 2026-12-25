@@ -43,6 +43,7 @@ To give an agent its first task, call terminal_run with task and without wait. a
 - true: it was typed, so don't send it again. Call terminal_wait; if started is false, check the screen too, because the wait can end before the task begins.
 - false: it was not typed. Read the screen, and use terminal_send once the agent is ready.
 - null: it may have been typed. Read the screen, and send it only if it isn't there.
+If terminal_run has no task argument, start the agent without it, call terminal_wait, check the screen, then use terminal_send.
 If terminal_run itself fails or times out, look in terminal_list before starting another.
 
 Status blocked means a person is needed: read the screen and ask your user. Don't answer for them with force, terminal_keys or an hc command.

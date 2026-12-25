@@ -400,3 +400,17 @@ func TestBackendHCNeverFallsBackToClassic(t *testing.T) {
 		t.Fatalf("classic Herdr received %v", <-classic)
 	}
 }
+
+func TestDenySendRemovesTask(t *testing.T) {
+	hcEnvironment(t)
+	bundle, _, _ := serveHC(t.Context(), t, "--deny-methods", "terminal.send")
+	for _, method := range bundle.Server.Methods {
+		if method.Method == "terminal.run" {
+			if method.InputSchema["properties"].(map[string]any)["task"] != nil {
+				t.Fatal("task bypasses denied terminal.send")
+			}
+			return
+		}
+	}
+	t.Fatal("terminal.run missing")
+}

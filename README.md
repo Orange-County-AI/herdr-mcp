@@ -226,8 +226,8 @@ them.
 
 **First task.** Give `terminal_run` a `task` to start an agent with its first
 message. A template on this machine gets it after its own text. Any other program
-is typed to only once it reports `idle` or `done`; one that never reports its
-status to `hc` gets `sent: false` after 60 s. The result keeps the terminal's
+gets it only if it reports `idle` within 45 s. If the wait times out,
+`sent` is `false`. The result keeps the terminal's
 address, and `first_message.sent` is `true` (typed), `false` (not typed) or `null`
 (unknown: read the screen before sending it again). `wait` is refused with `task`
 except for a template on this machine. A template on another machine takes its

@@ -367,8 +367,8 @@ func TestRunTask(t *testing.T) {
 	defer fake.mu.Unlock()
 	for method, want := range map[string]string{
 		"terminal.run":  `{"argv":["claude"],"caller":"t3"}`,
-		"terminal.wait": `{"caller":"t3","terminal":"t7","timeout":60}`,
-		"terminal.send": `{"caller":"t3","terminal":"t7","text":"fix it"}`,
+		"terminal.wait": `{"caller":"t3","terminal":"t7","timeout":45}`,
+		"terminal.send": `{"caller":"t3","if":"idle","terminal":"t7","text":"fix it"}`,
 	} {
 		if params := string(fake.byMethod[method]); params != want {
 			t.Errorf("%s = %s", method, params)
@@ -390,7 +390,8 @@ func TestTaskOutcomes(t *testing.T) {
 		sends                  int
 	}{
 		{"idle", idle, sent, "true", 1},
-		{"done", `"result":{"reason":"status","status":"done"}`, sent, "true", 1},
+		{"done", `"result":{"reason":"status","status":"done"}`, sent, "false", 0},
+		{"status changed", idle, `"error":{"message":"busy","data":{"kind":"status_mismatch"}}`, "false", 1},
 		{"timeout with idle", `"result":{"reason":"timeout","status":"idle"}`, "", "false", 0},
 		{"timeout", `"result":{"reason":"timeout","status":"working"}`, "", "false", 0},
 		{"error", `"result":{"reason":"status","status":"error"}`, "", "false", 0},
@@ -418,10 +419,12 @@ func TestTaskOutcomes(t *testing.T) {
 			fake := fakeCore(t, func(method string) string {
 				switch method {
 				case "hello":
-					if connections.Add(1) == 3 && tt.name == "gone" {
+					if connections.Add(1) == 4 && tt.name == "gone" {
 						return ""
 					}
 					return greeting
+				case "server.status":
+					return `"result":{"core":{"name":"here","id":"abc"}}`
 				case "terminal.run":
 					return `"result":{"address":"box/t7"}`
 				case "terminal.wait":
@@ -465,6 +468,17 @@ func TestTaskOutcomes(t *testing.T) {
 	}
 }
 
+func TestTaskLookupUnavailable(t *testing.T) {
+	c := client(t, filepath.Join(t.TempDir(), "missing.sock"))
+	for _, args := range []string{`{"argv":["claude"],"task":"fix it"}`, `{"argv":["claude"],"task":"fix it","on":"box"}`} {
+		_, err := c.Call(t.Context(), "terminal.run", json.RawMessage(args))
+		var unavailable *herdr.UnavailableError
+		if !errors.As(err, &unavailable) || !strings.HasPrefix(err.Error(), "nothing was started: ") {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+}
+
 func TestTaskArguments(t *testing.T) {
 	const template = `{"address":"t8","template":"reviewer","first_message":{"sent":true}}`
 	for _, tt := range []struct {
@@ -472,6 +486,11 @@ func TestTaskArguments(t *testing.T) {
 		local                  bool
 	}{
 		{"template", `{"argv":["reviewer","a"],"task":"fix it","wait":true}`, `{"argv":["reviewer","a","fix it"],"wait":true}`, template, true},
+		{"local name", `{"argv":["reviewer"],"on":"here","task":"fix it"}`, `{"argv":["reviewer","fix it"]}`, template, true},
+		{"local id", `{"argv":["reviewer"],"on":"abc","task":"fix it"}`, `{"argv":["reviewer","fix it"]}`, template, true},
+		{"broken template", `{"argv":["broken"],"task":"fix it","wait":true}`, "", "", true},
+		{"empty argv", `{"argv":[],"task":"fix it","wait":true}`, "", "", false},
+		{"remote failure", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer","first_message":{"sent":false,"reason":"dialog"}}`, false},
 		{"remote", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer"}`, false},
 		{"plain wait", `{"argv":["claude"],"task":"fix it","wait":true}`, "", "", true},
 		{"remote wait", `{"argv":["reviewer"],"on":"box","task":"fix it","wait":true}`, "", "", false},
@@ -481,8 +500,11 @@ func TestTaskArguments(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := fakeCore(t, greetThen(func(method string) string {
+				if method == "server.status" {
+					return `"result":{"core":{"name":"here","id":"abc"}}`
+				}
 				if method == "templates.list" {
-					return `"result":{"templates":[{"name":"reviewer"}]}`
+					return `"result":{"templates":[{"name":"reviewer"},{"name":"broken","error":"unreadable"}]}`
 				}
 				return `"result":` + tt.reply
 			}))
@@ -492,7 +514,10 @@ func TestTaskArguments(t *testing.T) {
 			if (err != nil) != (tt.run == "") || string(fake.byMethod["terminal.run"]) != tt.run || (fake.byMethod["templates.list"] != nil) != tt.local || fake.byMethod["terminal.wait"] != nil || fake.byMethod["terminal.send"] != nil {
 				t.Fatalf("requests = %v, err = %v", fake.seen, err)
 			}
-			if tt.name == "remote" {
+			if tt.name == "remote failure" && (!strings.Contains(string(raw), "dialog") || !strings.Contains(string(raw), "do not send the task alone")) {
+				t.Fatal(string(raw))
+			}
+			if tt.name == "remote" || tt.name == "remote failure" {
 				if !strings.Contains(string(raw), `"sent":false`) || !strings.Contains(string(raw), `"address":"box/t8"`) {
 					t.Fatal(string(raw))
 				}
