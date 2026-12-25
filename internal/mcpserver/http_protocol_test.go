@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Orange-County-AI/herdr-mcp/internal/herdr"
+	"github.com/execution-associates/herdr-mcp/internal/herdr"
 )
 
 // A modern client must be able to discover the protocol and immediately list

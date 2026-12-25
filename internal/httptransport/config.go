@@ -17,7 +17,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Orange-County-AI/herdr-mcp/internal/access"
+	"github.com/execution-associates/herdr-mcp/internal/access"
 )
 
 // Config contains source locations, never a bearer credential. LookupEnv is

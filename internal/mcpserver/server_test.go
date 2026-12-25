@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Orange-County-AI/herdr-mcp/internal/herdr"
+	"github.com/execution-associates/herdr-mcp/internal/herdr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
