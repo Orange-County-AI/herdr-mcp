@@ -168,6 +168,30 @@ func TestResultObjectReachesTheClientAsSent(t *testing.T) {
 	}
 }
 
+func TestErrorResultAddsKindAndHintOnlyWhenSent(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{
+			// Wrapped, as an agent method's enriched error is.
+			fmt.Errorf("%w; more", &herdr.APIError{Message: "no terminal t9", Kind: "not_found", Hint: "see hc ls"}),
+			`{"error":"no terminal t9; more","hint":"see hc ls","kind":"not_found","method":"terminal.get"}`,
+		},
+		{
+			&herdr.APIError{Message: "boom", Kind: "internal"},
+			`{"error":"boom","kind":"internal","method":"terminal.get"}`,
+		},
+		// Classic Herdr's errors and the bridge's own.
+		{&herdr.APIError{Code: "pane_not_found", Message: "gone"}, `{"error":"pane_not_found: gone","method":"terminal.get"}`},
+		{fmt.Errorf("the outcome is unknown"), `{"error":"the outcome is unknown","method":"terminal.get"}`},
+	} {
+		if got := resultText(errorResult("terminal.get", test.err)); got != test.want {
+			t.Errorf("result = %s, want %s", got, test.want)
+		}
+	}
+}
+
 // bridgeSchemaWithLinkResolve is bridgeSchema plus one method, at the SAME
 // protocol number. This is the production failure in miniature: Herdr 0.9.1
 // added pane.link.resolve inside protocol 22, so a bridge comparing only

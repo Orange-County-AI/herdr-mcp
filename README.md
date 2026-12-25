@@ -221,7 +221,8 @@ so check before retrying. hc tracks senders, so `terminal_wait` after your
 terminal's ID. `terminal_wait` with `children` needs a `terminal` unless the
 bridge is `stdio` inside a terminal of the same core. All clients of one `serve`
 share a name, so one client's wait can use up the turn another client's send
-started.
+started. A failed call also carries `hc`'s `kind` and `hint`, when `hc` sends
+them.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
 machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are

@@ -101,7 +101,7 @@ func greetThen(answer func(method string) string) func(string) string {
 func TestEachCallSaysHelloOnItsOwnConnection(t *testing.T) {
 	fake := fakeCore(t, greetThen(func(method string) string {
 		if method == "terminal.get" {
-			return `"error":{"code":-32000,"message":"no terminal t9","data":{"kind":"not_found"}}`
+			return `"error":{"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"see hc ls"}}`
 		}
 		return done
 	}))
@@ -110,8 +110,13 @@ func TestEachCallSaysHelloOnItsOwnConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The core's own error is an answer: nothing about it is unknown.
-	if _, err := c.Call(context.Background(), "terminal.get", nil); err == nil || err.Error() != "no terminal t9" {
+	_, err := c.Call(context.Background(), "terminal.get", nil)
+	var refused *herdr.APIError
+	if !errors.As(err, &refused) || err.Error() != "no terminal t9" {
 		t.Fatalf("error = %v", err)
+	}
+	if refused.Kind != "not_found" || refused.Hint != "see hc ls" {
+		t.Fatalf("kind = %q, hint = %q", refused.Kind, refused.Hint)
 	}
 	if version, protocol, err := c.Ping(context.Background()); err != nil || version != "0.1.23" || protocol != 1 {
 		t.Fatalf("ping = %q %d %v", version, protocol, err)
