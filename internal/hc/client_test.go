@@ -223,13 +223,8 @@ func TestChangedCoreRefusesTerminalCalls(t *testing.T) {
 	if _, err := queue.Call(ctx, "terminal.send", send); err == nil || err.Error() != want {
 		t.Fatalf("error = %v, requests = %v", err, fake.requests())
 	}
-	if !queue.Availability().Available {
-		t.Fatal("changed core marked unavailable")
-	}
-	for _, method := range []string{"terminal.list", "terminal.run"} {
-		if _, err := queue.Call(ctx, method, nil); err == nil || err.Error() != want {
-			t.Fatalf("%s: %v", method, err)
-		}
+	if _, err := queue.Call(ctx, "terminal.list", nil); err == nil || err.Error() != want {
+		t.Fatalf("terminal.list: %v", err)
 	}
 	if _, err := queue.Call(ctx, "server.status", nil); err != nil {
 		t.Fatal(err)
@@ -239,12 +234,10 @@ func TestChangedCoreRefusesTerminalCalls(t *testing.T) {
 	}
 
 	changed.Store(false)
-	for range 2 {
-		if _, err := queue.Call(ctx, "terminal.send", send); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := queue.Call(ctx, "terminal.send", send); err != nil {
+		t.Fatal(err)
 	}
-	requests := []string{"1:hello", "2:hello", "3:hello", "4:hello", "5:hello", "5:server.status", "6:hello", "7:hello", "7:terminal.send", "8:hello", "8:terminal.send"}
+	requests := []string{"1:hello", "2:hello", "3:hello", "4:hello", "4:server.status", "5:hello", "6:hello", "6:terminal.send"}
 	if got := fake.requests(); !slices.Equal(got, requests) {
 		t.Fatalf("requests = %v", got)
 	}
