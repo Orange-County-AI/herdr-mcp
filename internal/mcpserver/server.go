@@ -80,6 +80,8 @@ type Options struct {
 	// Machines, when set, adds a "machine" argument to every routable tool and
 	// dispatches those calls to the selected local or remote session.
 	Machines MachineRouter
+	// Instructions replaces the classic server instructions when set.
+	Instructions string
 	// ExperimentalEvents adds poll-only MCP Events. Stdio only: callers that
 	// serve HTTPHandler must leave it off.
 	ExperimentalEvents bool
@@ -118,6 +120,9 @@ func New(options Options) (*Server, error) {
 
 func serverOptions(options Options) *mcp.ServerOptions {
 	result := &mcp.ServerOptions{Instructions: instructions}
+	if options.Instructions != "" {
+		result.Instructions = options.Instructions
+	}
 	if options.ExperimentalEvents {
 		// Setting Capabilities replaces the SDK default, which is logging.
 		result.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
@@ -144,10 +149,14 @@ func (s *Server) register(schema *herdr.Schema) error {
 			definition.InputSchema = withMachineArgument(definition.InputSchema)
 		}
 		fresh[definition.ToolName] = struct{}{}
+		description := toolDescription(definition.Method, definition.InputSchema)
+		if own := schema.Descriptions[definition.Method]; own != "" {
+			description = own + inputSummary(definition.InputSchema)
+		}
 		s.MCP.AddTool(&mcp.Tool{
 			Name:        definition.ToolName,
 			Title:       toolTitle(definition.Method),
-			Description: toolDescription(definition.Method, definition.InputSchema),
+			Description: description,
 			InputSchema: definition.InputSchema,
 			Annotations: annotations(definition.Method),
 		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -299,9 +308,13 @@ func (s *Server) dispatch(ctx context.Context, method string, input map[string]a
 	if err != nil {
 		return errorResult(method, err)
 	}
-	selector, normalized, err := splitMachine(normalized)
-	if err != nil {
-		return errorResult(method, err, notes...)
+	// Without routing, "machine" is the method's own argument (hc's
+	// machine.connect), if it has one at all.
+	var selector string
+	if s.Machines != nil {
+		if selector, normalized, err = splitMachine(normalized); err != nil {
+			return errorResult(method, err, notes...)
+		}
 	}
 	caller, err := s.callerFor(ctx, method, selector)
 	if err != nil {
@@ -404,7 +417,7 @@ func isDestructive(method string) bool {
 	}
 	for _, suffix := range []string{
 		".close", ".remove", ".unlink", ".uninstall", ".disable",
-		".clear_agent_authority", ".release_agent",
+		".clear_agent_authority", ".release_agent", ".kill", ".rm",
 	} {
 		if strings.HasSuffix(method, suffix) {
 			return true

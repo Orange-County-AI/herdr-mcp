@@ -27,6 +27,8 @@ type Schema struct {
 	// running Herdr had. Comparing digests catches a method set that moved
 	// without the number moving.
 	Digest string `json:"-"`
+	// Descriptions holds the schema's own text per method. Classic has none.
+	Descriptions map[string]string `json:"-"`
 }
 
 // MethodDefinition describes one non-streaming Herdr socket method as an MCP tool.
@@ -38,21 +40,24 @@ type MethodDefinition struct {
 
 // LoadSchema asks the selected Herdr binary for the protocol schema it was built with.
 func LoadSchema(ctx context.Context, binary string) (*Schema, error) {
-	output, err := loadSchemaBytes(ctx, binary)
+	output, err := RunSchema(ctx, binary, classicSchemaArgs...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseSchema(output)
 }
 
-func loadSchemaBytes(ctx context.Context, binary string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, binary, "api", "schema", "--json")
-	output, err := cmd.Output()
+var classicSchemaArgs = []string{"api", "schema", "--json"}
+
+// RunSchema runs a runtime's binary and returns the schema document it prints.
+func RunSchema(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	command := binary + " " + strings.Join(args, " ")
+	output, err := exec.CommandContext(ctx, binary, args...).Output()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return nil, fmt.Errorf("%s api schema --json: %w: %s", binary, err, strings.TrimSpace(string(exitErr.Stderr)))
+			return nil, fmt.Errorf("%s: %w: %s", command, err, strings.TrimSpace(string(exitErr.Stderr)))
 		}
-		return nil, fmt.Errorf("%s api schema --json: %w", binary, err)
+		return nil, fmt.Errorf("%s: %w", command, err)
 	}
 	return output, nil
 }

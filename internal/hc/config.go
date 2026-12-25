@@ -1,0 +1,104 @@
+package hc
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+const (
+	defaultWaitTimeout    = 180 * time.Second
+	defaultMachineTimeout = 30 * time.Second
+	maxSeconds            = 86400
+)
+
+// runUserDir is where logins without XDG_RUNTIME_DIR keep theirs.
+var runUserDir = "/run/user"
+
+// Config is what the bridge needs from hc's environment and config file.
+type Config struct {
+	Socket         string
+	WaitTimeout    time.Duration
+	MachineTimeout time.Duration
+}
+
+// LoadConfig follows hc's own rules (paths.rs), so the bridge reaches the core
+// that `hc` in the same environment would.
+func LoadConfig() (Config, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve home directory: %w", err)
+	}
+	var file struct {
+		Socket         string   `toml:"socket"`
+		WaitTimeout    *float64 `toml:"wait_timeout"`
+		MachineTimeout *float64 `toml:"machine_timeout"`
+	}
+	path := filepath.Join(envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "herdr-core", "config.toml")
+	if _, err := toml.DecodeFile(path, &file); err != nil {
+		// A missing or broken config is ignored, as hc ignores it here.
+		file.Socket, file.WaitTimeout, file.MachineTimeout = "", nil, nil
+	}
+
+	config := Config{Socket: os.Getenv("HC_SOCKET"), WaitTimeout: defaultWaitTimeout, MachineTimeout: defaultMachineTimeout}
+	if file.WaitTimeout != nil {
+		config.WaitTimeout = seconds(*file.WaitTimeout)
+	}
+	if file.MachineTimeout != nil && seconds(*file.MachineTimeout) > 0 {
+		config.MachineTimeout = seconds(*file.MachineTimeout)
+	}
+	if config.Socket == "" {
+		config.Socket = file.Socket
+	}
+	if config.Socket != "" {
+		return config, nil
+	}
+
+	session := strings.TrimSpace(os.Getenv("HC_SESSION"))
+	if session == "" {
+		session = "default"
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir == "" {
+		user := filepath.Join(runUserDir, strconv.Itoa(os.Getuid()))
+		if info, err := os.Stat(user); err == nil && info.IsDir() {
+			runtimeDir = user
+		}
+	}
+	if runtimeDir != "" {
+		config.Socket = filepath.Join(runtimeDir, "herdr-core", session+".sock")
+	} else {
+		state := envOr("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+		config.Socket = filepath.Join(state, "herdr-core", session, session+".sock")
+	}
+	return config, nil
+}
+
+// TerminalID is the hc terminal this process runs in, if it belongs to the core
+// at socket: its id means nothing to another core.
+func TerminalID(socket string) string {
+	if own, set := os.LookupEnv("HC_TERMINAL_SOCKET"); set && own != socket {
+		return ""
+	}
+	return os.Getenv("HC_TERMINAL_ID")
+}
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+// seconds clamps to what a deadline can hold; NaN and negatives are zero.
+func seconds(value float64) time.Duration {
+	if !(value > 0) {
+		return 0
+	}
+	return time.Duration(min(value, maxSeconds) * float64(time.Second))
+}

@@ -23,6 +23,14 @@ const (
 	probeTimeout           = 2 * time.Second
 )
 
+// Backend is the socket client a Queue admits calls to: the classic *Client, or
+// hc's.
+type Backend interface {
+	Transport
+	Ping(ctx context.Context) (version string, protocol int, err error)
+	Socket() string
+}
+
 // longPollMethods block inside Herdr waiting for something to happen. They hold
 // a connection open for up to fifteen minutes while consuming no Herdr capacity,
 // so charging them against the same budget as real work would let a handful of
@@ -32,6 +40,14 @@ var longPollMethods = map[string]bool{
 	"agent.prompt":         true,
 	"events.wait":          true,
 	"pane.wait_for_output": true,
+
+	// hc: each can stay open for minutes, on a person or on the program.
+	"terminal.run":       true,
+	"terminal.send":      true,
+	"terminal.wait":      true,
+	"terminal.keys":      true,
+	"terminal.interrupt": true,
+	"machine.exec":       true,
 }
 
 // ErrSaturated is returned when a lane's backlog is already full. Shedding here
@@ -53,7 +69,7 @@ var ErrSaturated = errors.New("herdr-mcp queue is saturated")
 // Only a failed dial is retried. See UnavailableError for why anything past
 // that point is not safe to resend.
 type Queue struct {
-	Client *Client
+	Client Backend
 	// Concurrency bounds simultaneous non-blocking calls. Zero uses the default.
 	Concurrency int
 	// LongConcurrency bounds simultaneous long-poll calls. Zero uses the default.
@@ -109,7 +125,7 @@ type Availability struct {
 // prober; expectProtocol is the protocol of the schema the tools were built
 // from, and a probe that disagrees with it marks the bridge mismatched rather
 // than letting it serve tools that no longer match the running Herdr.
-func NewQueue(stop context.Context, client *Client, expectProtocol int) *Queue {
+func NewQueue(stop context.Context, client Backend, expectProtocol int) *Queue {
 	queue := &Queue{Client: client, stop: stop}
 	queue.expectProtocol.Store(int64(expectProtocol))
 	return queue

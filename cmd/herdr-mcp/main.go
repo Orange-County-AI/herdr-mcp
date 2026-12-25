@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/execution-associates/herdr-mcp/internal/hc"
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
 	"github.com/execution-associates/herdr-mcp/internal/httptransport"
 	"github.com/execution-associates/herdr-mcp/internal/mcpserver"
@@ -31,8 +32,12 @@ const schemaLoadBudget = 20 * time.Second
 
 const defaultDenyMethods = "events.subscribe,pane.report_agent,pane.report_agent_session,pane.report_metadata,workspace.report_metadata,pane.clear_agent_authority,pane.release_agent,pane.graphics.*,server.ssh_agent.register"
 
+const hcInstructions = "This server exposes the herdr-core (hc) API: each tool is one hc method, with underscores in the tool name for the dots (terminal_list calls terminal.list)."
+
 type commonFlags struct {
 	experimentalEvents bool // stdio only
+	stdio              bool // only stdio speaks as the terminal it runs in
+	backend            string
 	socket             string
 	herdrBinary        string
 	allowMethods       string
@@ -50,7 +55,7 @@ type commonFlags struct {
 // degraded startup could not verify.
 type runtimeBundle struct {
 	Server       *mcpserver.Server
-	Client       *herdr.Client
+	Client       herdr.Backend
 	Queue        *herdr.Queue
 	Machines     *herdr.Pool
 	HerdrVersion string
@@ -100,11 +105,15 @@ func runServe(arguments []string) error {
 	flags.SetOutput(os.Stderr)
 	common := addCommonFlags(flags)
 	httpConfig, allowedHosts := addHTTPFlags(flags, "127.0.0.1:8091")
+	addBackendFlag(flags, common)
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("serve does not accept positional arguments")
+	}
+	if err := selectBackend(flags, common); err != nil {
+		return err
 	}
 	markHTTPFlags(flags, httpConfig)
 	httpConfig.AllowedHosts = splitCSV(*allowedHosts)
@@ -157,7 +166,7 @@ func runServe(arguments []string) error {
 	go watchSchema(ctx, bundle, *common)
 	defer closeMachines(bundle)
 
-	log.Printf("herdr: version=%s protocol=%d socket=%s", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.SocketPath)
+	log.Printf("herdr: version=%s protocol=%d socket=%s", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.Socket())
 	log.Printf("queue: %d concurrent, %d long-poll, %d queued per lane, %s outage grace",
 		common.concurrency, common.longConcurrency, common.queueDepth, common.outageGrace)
 	log.Printf("machines: %s", describeMachineRouting(ctx, bundle, *common))
@@ -179,16 +188,21 @@ func runStdio(arguments []string) error {
 	flags.SetOutput(os.Stderr)
 	common := addCommonFlags(flags)
 	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental poll-only MCP Events for pane agent status")
+	addBackendFlag(flags, common)
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("stdio does not accept positional arguments")
 	}
+	common.experimentalEvents = *experimentalEvents
+	common.stdio = true
+	if err := selectBackend(flags, common); err != nil {
+		return err
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	common.experimentalEvents = *experimentalEvents
 	bundle, err := buildRuntime(ctx, *common, false)
 	if err != nil {
 		return err
@@ -199,7 +213,7 @@ func runStdio(arguments []string) error {
 	go watchSchema(ctx, bundle, *common)
 	defer closeMachines(bundle)
 	defer bundle.Server.Close()
-	log.Printf("herdr: version=%s protocol=%d socket=%s tools=%d", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.SocketPath, bundle.Server.ToolCount())
+	log.Printf("herdr: version=%s protocol=%d socket=%s tools=%d", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.Socket(), bundle.Server.ToolCount())
 	log.Printf("machines: %s", describeMachineRouting(ctx, bundle, *common))
 	return bundle.Server.MCP.Run(ctx, &mcp.StdioTransport{})
 }
@@ -226,7 +240,7 @@ func runDoctor(arguments []string) error {
 		"protocol":          bundle.Server.Schema.Protocol,
 		"schema_version":    bundle.Server.Schema.SchemaVersion,
 		"schema_digest":     bundle.Server.Schema.Digest,
-		"socket":            bundle.Client.SocketPath,
+		"socket":            bundle.Client.Socket(),
 		"tools":             bundle.Server.ToolCount(),
 		"herdr_mcp_version": version,
 	}
@@ -300,6 +314,56 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 	return common
 }
 
+func addBackendFlag(flags *flag.FlagSet, common *commonFlags) {
+	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to bridge: herdr, or hc (herdr-core, found on PATH)")
+}
+
+// selectBackend applies what --backend hc changes about the common flags.
+func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
+	switch common.backend {
+	case "herdr":
+		return nil
+	case "hc":
+	default:
+		return fmt.Errorf("--backend must be herdr or hc, not %q", common.backend)
+	}
+	explicit := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if explicit["socket"] {
+		return errors.New("--socket does not apply to --backend hc; set HC_SOCKET")
+	}
+	if common.experimentalEvents {
+		return errors.New("--experimental-events does not work with --backend hc")
+	}
+	if _, set := os.LookupEnv("HERDR_MCP_DENY_METHODS"); !set && !explicit["deny-methods"] {
+		common.denyMethods = hc.DefaultDenyMethods
+	}
+	// hc addresses other machines itself, and its schema is read once.
+	common.machines = false
+	common.schemaRefresh = 0
+	return nil
+}
+
+// loadHC reads hc's schema and builds the client for its socket.
+func loadHC(ctx context.Context, flags commonFlags) (*herdr.Schema, herdr.Backend, error) {
+	ctx, cancel := context.WithTimeout(ctx, schemaLoadBudget)
+	defer cancel()
+	// The schema comes first: hc refuses a bad HC_SESSION there.
+	schema, takesCaller, err := hc.LoadSchema(ctx, "hc")
+	if err != nil {
+		return nil, nil, err
+	}
+	config, err := hc.LoadConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	client := &hc.Client{Config: config, TakesCaller: takesCaller}
+	if flags.stdio {
+		client.Caller = hc.TerminalID(config.Socket)
+	}
+	return schema, client, nil
+}
+
 // buildRuntime prepares the MCP tool surface. In strict mode (doctor) every
 // dependency must be present and agreeing. Otherwise the bridge starts anyway:
 // a missing Herdr binary falls back to the cached schema, an unreachable socket
@@ -311,8 +375,16 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 	bundle := &runtimeBundle{}
 
 	var schema *herdr.Schema
+	var client herdr.Backend = &herdr.Client{SocketPath: flags.socket}
+	var instructions string
 	var err error
-	if strict {
+	if flags.backend == "hc" {
+		instructions = hcInstructions
+		schema, client, err = loadHC(ctx, flags)
+		if err != nil {
+			return nil, err
+		}
+	} else if strict {
 		schema, err = herdr.LoadSchema(ctx, flags.herdrBinary)
 		if err != nil {
 			return nil, err
@@ -337,7 +409,6 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 	}
 	bundle.Protocol = schema.Protocol
 
-	client := &herdr.Client{SocketPath: flags.socket}
 	bundle.Client = client
 	queue := herdr.NewQueue(ctx, client, schema.Protocol)
 	queue.Concurrency = flags.concurrency
@@ -352,7 +423,7 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		return nil, pingErr
 	case pingErr != nil:
 		queue.MarkUnreachable(pingErr)
-		bundle.Notes = append(bundle.Notes, fmt.Sprintf("Herdr socket %s is not answering yet (%v); tools are registered and calls will wait for it", flags.socket, pingErr))
+		bundle.Notes = append(bundle.Notes, fmt.Sprintf("Herdr socket %s is not answering yet (%v); tools are registered and calls will wait for it", client.Socket(), pingErr))
 	case protocol != schema.Protocol && strict:
 		return nil, fmt.Errorf("protocol mismatch: %s reports schema protocol %d, socket reports %d", flags.herdrBinary, schema.Protocol, protocol)
 	default:
@@ -369,6 +440,8 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		Version: version,
 		Allow:   splitCSV(flags.allowMethods),
 		Deny:    splitCSV(flags.denyMethods),
+
+		Instructions: instructions,
 
 		ExperimentalEvents: flags.experimentalEvents,
 	}
