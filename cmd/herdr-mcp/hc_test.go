@@ -78,6 +78,14 @@ func fakeCore(t *testing.T, socket string) <-chan map[string]any {
 					if request["method"] != "hello" {
 						requests <- request
 						switch request["method"] {
+						case "templates.list":
+							result = `{"templates":[]}`
+						case "terminal.run":
+							result = `{"address":"t7"}`
+						case "terminal.wait":
+							result = `{"reason":"status","status":"idle"}`
+						case "terminal.send":
+							result = `{"started":true,"turn":0}`
 						case "machine.exec":
 							result = `{"stdout":"YTw+Jgo=","stderr":"","code":0}`
 						case "terminal.read":
@@ -176,6 +184,16 @@ func TestStdioBackendHC(t *testing.T) {
 	if params := seen("terminal.send"); params["caller"] != "t3" {
 		t.Fatalf("stdio did not fill caller: %v", params)
 	}
+	task := call("terminal_run", map[string]any{"argv": []string{"claude"}, "task": "fix it"})
+	if task.IsError {
+		t.Fatalf("terminal_run = %+v", task.Content[0])
+	}
+	seen("templates.list")
+	seen("terminal.run")
+	seen("terminal.wait")
+	if params := seen("terminal.send"); params["text"] != "fix it" {
+		t.Fatalf("terminal.send = %v", params)
+	}
 	// "machine" is this method's own argument, not classic's routing selector.
 	if result := call("machine_connect", map[string]any{"machine": "box"}); result.IsError {
 		t.Fatalf("machine_connect = %+v", result.Content[0])
@@ -262,11 +280,13 @@ func TestBackendHCDenySettingsOnlyAdd(t *testing.T) {
 		arguments   []string
 		offered     []string // of the guarded methods
 		noFileWrite bool
+		noSend      bool
 	}{
 		// The README's classic example is the classic default.
 		"classic's deny value": {environment: map[string]string{"HERDR_MCP_DENY_METHODS": defaultDenyMethods}},
 		"set but empty":        {environment: map[string]string{"HERDR_MCP_DENY_METHODS": ""}},
 		"an unrelated flag":    {arguments: []string{"--deny-methods", "file.*"}, noFileWrite: true},
+		"deny send":            {arguments: []string{"--deny-methods", "terminal.send"}, noSend: true},
 		"one enabled": {
 			environment: map[string]string{"HERDR_MCP_HC_ENABLE_METHODS": "server.stop"},
 			offered:     []string{"server.stop"},
@@ -283,7 +303,19 @@ func TestBackendHCDenySettingsOnlyAdd(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			_, _, methods := serveHC(ctx, t, test.arguments...)
+			bundle, _, methods := serveHC(ctx, t, test.arguments...)
+			if test.noSend {
+				if !methods["terminal.run"] || methods["terminal.send"] {
+					t.Fatalf("tools = %v", methods)
+				}
+				for _, method := range bundle.Server.Methods {
+					if method.Method == "terminal.run" {
+						if _, ok := method.InputSchema["properties"].(map[string]any)["task"]; ok {
+							t.Fatal("task bypasses denied terminal.send")
+						}
+					}
+				}
+			}
 			for _, method := range guarded {
 				if methods[method] != slices.Contains(test.offered, method) {
 					t.Errorf("%s offered = %t", method, methods[method])

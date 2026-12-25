@@ -11,6 +11,7 @@
    "params":[]},
   {"name":"server.restart","description":"Planned restart (e.g.",
    "params":[{"name":"environment","required":false,"schema":{"additionalProperties":{"type":"string"},"type":["object","null"]}}]},
+  {"description":"Templates by name and description, so you can pick a role without knowing its command.","errors":[],"name":"templates.list","paramStructure":"by-name","params":[],"result":{"name":"result","schema":{"$ref":"#/components/schemas/TemplatesResult"}}},
   {"name":"terminal.run","description":"Start a program in a new terminal; or, when argv[0] names a template, start its command and send its body plus the rest of argv as the first message once the agent is ready.",
    "params":[{"name":"argv","required":false,"schema":{"default":[],"items":{"type":"string"},"type":"array"}},
      {"name":"caller","required":false,"schema":{"type":["string","null"]}},

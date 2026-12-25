@@ -22,10 +22,11 @@ import (
 // core is a fake hc socket. reply returns the "result" or "error" member of an
 // answer; an empty string hangs up without one.
 type core struct {
-	socket string
-	mu     sync.Mutex
-	params json.RawMessage // last request
-	seen   []string        // one "connection:method" per request
+	socket   string
+	mu       sync.Mutex
+	params   json.RawMessage // last request
+	byMethod map[string]json.RawMessage
+	seen     []string // one "connection:method" per request
 }
 
 func fakeCore(t *testing.T, reply func(method string) string) *core {
@@ -36,7 +37,7 @@ func fakeCore(t *testing.T, reply func(method string) string) *core {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(directory) })
-	fake := &core{socket: filepath.Join(directory, "hc.sock")}
+	fake := &core{byMethod: make(map[string]json.RawMessage), socket: filepath.Join(directory, "hc.sock")}
 	listener, err := net.Listen("unix", fake.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +61,7 @@ func fakeCore(t *testing.T, reply func(method string) string) *core {
 					_ = json.Unmarshal(line, &request)
 					fake.mu.Lock()
 					fake.params = request.Params
+					fake.byMethod[request.Method] = request.Params
 					fake.seen = append(fake.seen, fmt.Sprintf("%d:%s", connection, request.Method))
 					fake.mu.Unlock()
 					answer := reply(request.Method)
@@ -382,5 +384,247 @@ func TestReadable(t *testing.T) {
 		if got := Readable(test.method, json.RawMessage(test.result)); !slices.Equal(got, test.want) {
 			t.Errorf("%s: %q, want %q", test.method, got, test.want)
 		}
+	}
+}
+
+func TestRunTask(t *testing.T) {
+	fake := fakeCore(t, greetThen(func(method string) string {
+		return map[string]string{
+			"templates.list": `"result":{"templates":[]}`,
+			"terminal.run":   `"result":{"address":"t7","template":null}`,
+			"terminal.wait":  `"result":{"reason":"status","status":"idle"}`,
+			"terminal.send":  `"result":{"started":true,"turn":0}`,
+		}[method]
+	}))
+	c := client(t, fake.socket)
+	c.Caller = "t3"
+	c.TakesCaller = map[string]bool{"terminal.run": true, "terminal.wait": true, "terminal.send": true}
+	got, err := c.Call(context.Background(), "terminal.run", json.RawMessage(`{"argv":["claude"],"task":"fix it"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1:hello", "1:templates.list", "2:hello", "2:terminal.run", "3:hello", "3:terminal.wait", "4:hello", "4:terminal.send"}
+	if seen := fake.requests(); !slices.Equal(seen, want) {
+		t.Fatalf("requests = %v, result = %s", seen, got)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for method, want := range map[string]string{
+		"terminal.run":  `{"argv":["claude"],"caller":"t3"}`,
+		"terminal.wait": `{"caller":"t3","terminal":"t7","timeout":45}`,
+		"terminal.send": `{"caller":"t3","if":"idle","terminal":"t7","text":"fix it"}`,
+	} {
+		if params := string(fake.byMethod[method]); params != want {
+			t.Errorf("%s = %s", method, params)
+		}
+	}
+	if !strings.Contains(string(got), `"address":"t7"`) || !strings.Contains(string(got), `"first_message":{"sent":true,"started":true,"turn":0}`) {
+		t.Fatal(string(got))
+	}
+}
+
+func TestTaskOutcomes(t *testing.T) {
+	const (
+		idle     = `"result":{"reason":"status","status":"idle"}`
+		sent     = `"result":{"started":true,"turn":0}`
+		starting = `"error":{"message":"t7 is still starting: its output has not settled","data":{"kind":"unavailable","hint":"nothing was typed; retry"}}`
+	)
+	for _, tt := range []struct {
+		name, wait, send, want string
+		sends                  int
+	}{
+		{"done", `"result":{"reason":"status","status":"done"}`, sent, "false", 0},
+		{"status changed", idle, `"error":{"message":"busy","data":{"kind":"status_mismatch"}}`, "false", 1},
+		{"timeout with idle", `"result":{"reason":"timeout","status":"idle"}`, "", "false", 0},
+		{"dialog", `"result":{"reason":"status","status":"blocked"}`, "", "false", 0},
+		{"cleared", `"result":{"reason":"status","status":null}`, "", "false", 0},
+		{"message", `"result":{"reason":"message"}`, sent, "true", 1},
+		{"wait refused", `"error":{"message":"no terminal"}`, "", "false", 0},
+		{"wait dropped", "", "", "false", 0},
+		{"blocked", idle, `"error":{"message":"dialog","data":{"kind":"blocked","hint":"use --force"}}`, "false", 1},
+		{"finished", idle, `"error":{"message":"finished","data":{"kind":"finished"}}`, "false", 1},
+		{"refused", idle, `"error":{"message":"busy","data":{"hint":"nothing was typed; check"}}`, "false", 1},
+		{"retry", idle, starting, "true", 2},
+		{"twice", idle, starting, "false", 2},
+		{"lost program", idle, `"error":{"message":"t7 is lost, waiting for its new shell","data":{"kind":"unavailable","hint":"retry after the restarted event"}}`, "false", 1},
+		{"unreachable", idle, `"error":{"message":"box is unreachable: a different core answers there (abc)","data":{"kind":"unavailable","hint":"hc machine ls shows when it comes back"}}`, "false", 1},
+		{"remote", idle, `"error":{"message":"lost the line to box during the call","data":{"kind":"unavailable","hint":"it may have happened there; check, then retry"}}`, "null", 1},
+		{"registry", idle, `"error":{"message":"registry persistence timed out","data":{"kind":"unavailable"}}`, "null", 1},
+		{"send dropped", idle, "", "null", 1},
+		{"gone", idle, "", "false", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var waits, sends, connections atomic.Int32
+			fake := fakeCore(t, func(method string) string {
+				switch method {
+				case "hello":
+					if connections.Add(1) == 3 && tt.name == "gone" {
+						return ""
+					}
+					return greeting
+				case "terminal.run":
+					return `"result":{"address":"box/t7"}`
+				case "terminal.wait":
+					if waits.Add(1) > 1 {
+						return idle
+					}
+					return tt.wait
+				case "terminal.send":
+					if sends.Add(1) == 2 && tt.name == "retry" {
+						return sent
+					}
+					return tt.send
+				}
+				return ""
+			})
+			c := client(t, fake.socket)
+			raw, err := c.Call(context.Background(), "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Address string
+				First   struct {
+					Sent   json.RawMessage
+					Reason string
+				} `json:"first_message"`
+			}
+			if json.Unmarshal(raw, &result) != nil || result.Address != "box/t7" || string(result.First.Sent) != tt.want || int(sends.Load()) != tt.sends {
+				t.Fatalf("result = %s, calls = %v", raw, fake.requests())
+			}
+			if strings.HasPrefix(tt.name, "wait ") && !strings.HasPrefix(result.First.Reason, "the readiness wait failed, so the task was not typed: ") {
+				t.Fatal(string(raw))
+			}
+			if tt.want != "true" && (result.First.Reason == "" || strings.Contains(result.First.Reason, "--force")) {
+				t.Fatal(string(raw))
+			}
+		})
+	}
+}
+
+func TestTaskReturnsBeforeClientDeadline(t *testing.T) {
+	for _, tt := range []struct {
+		stage, want string
+		budget      time.Duration
+	}{
+		{"terminal.run", "false", 50 * time.Millisecond},
+		{"terminal.wait", "false", time.Second},
+		{"terminal.send", "null", time.Second},
+	} {
+		t.Run(tt.stage, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			fake := fakeCore(t, greetThen(func(method string) string {
+				if method == tt.stage {
+					if method == "terminal.run" {
+						time.Sleep(100 * time.Millisecond)
+					} else {
+						<-release
+						return ""
+					}
+				}
+				switch method {
+				case "terminal.run":
+					return `"result":{"address":"box/t7"}`
+				case "terminal.wait":
+					return `"result":{"reason":"status","status":"idle"}`
+				}
+				return ""
+			}))
+			c := client(t, fake.socket)
+			c.CallTimeout = func(method string, _ json.RawMessage) time.Duration {
+				if method == "first_message" {
+					return tt.budget
+				}
+				return 5 * time.Second
+			}
+			raw, err := c.Call(t.Context(), "terminal.run", json.RawMessage(`{"argv":["claude"],"on":"box","task":"fix it"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Address string
+				First   struct {
+					Sent   json.RawMessage
+					Reason string
+				} `json:"first_message"`
+			}
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if fake.byMethod[tt.stage] == nil || json.Unmarshal(raw, &result) != nil || result.Address != "box/t7" || string(result.First.Sent) != tt.want {
+				t.Fatalf("result = %s, calls = %v", raw, fake.seen)
+			}
+			if tt.stage == "terminal.run" {
+				if fake.byMethod["terminal.wait"] != nil {
+					t.Fatalf("wait after launch exhausted the budget: %v", fake.seen)
+				}
+			} else if !strings.Contains(result.First.Reason, "hit the caller's deadline") {
+				t.Fatal(string(raw))
+			}
+		})
+	}
+}
+
+func TestTaskLookupUnavailable(t *testing.T) {
+	c := client(t, filepath.Join(t.TempDir(), "missing.sock"))
+	_, err := c.Call(t.Context(), "terminal.run", json.RawMessage(`{"argv":["claude"],"task":"fix it"}`))
+	var unavailable *herdr.UnavailableError
+	if !errors.As(err, &unavailable) || !strings.HasPrefix(err.Error(), "nothing was started: ") {
+		t.Fatal(err)
+	}
+}
+
+func TestTaskArguments(t *testing.T) {
+	const template = `{"address":"t8","template":"reviewer","first_message":{"sent":true}}`
+	for _, tt := range []struct {
+		name, args, run, reply string
+		local                  bool
+	}{
+		{"template", `{"argv":["reviewer","a"],"task":"fix it","wait":true}`, `{"argv":["reviewer","a","fix it"],"wait":true}`, template, true},
+		{"null element", `{"argv":["reviewer",null],"task":"fix it","wait":true}`, `{"argv":["reviewer",null,"fix it"],"wait":true}`, "", true},
+		{"broken template", `{"argv":["broken"],"task":"fix it","wait":true}`, "", "", true},
+		{"empty argv", `{"argv":[],"task":"fix it","wait":true}`, "", "", false},
+		{"remote failure", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer","first_message":{"sent":false,"reason":"dialog"}}`, false},
+		{"remote", `{"argv":["reviewer"],"task":"fix it","on":"box"}`, `{"argv":["reviewer"],"on":"box"}`, `{"address":"box/t8","template":"reviewer"}`, false},
+		{"remote wait", `{"argv":["reviewer"],"on":"box","task":"fix it","wait":true}`, "", "", false},
+		{"invalid", `{"task":42}`, "", "", false},
+		{"blank", `{"argv":["claude"],"task":"  "}`, `{"argv":["claude"]}`, `{"address":"t7"}`, false},
+		{"null", `{"argv":["claude"],"task":null}`, `{"argv":["claude"]}`, `{"address":"t7"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := fakeCore(t, greetThen(func(method string) string {
+				if method == "templates.list" {
+					return `"result":{"templates":[{"name":"reviewer"},{"name":"broken","error":"unreadable"}]}`
+				}
+				if tt.name == "null element" {
+					return `"error":{"message":"argv must contain strings","data":{"kind":"invalid_params"}}`
+				}
+				return `"result":` + tt.reply
+			}))
+			raw, err := client(t, fake.socket).Call(context.Background(), "terminal.run", json.RawMessage(tt.args))
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if tt.name == "null element" {
+				var api *herdr.APIError
+				if !errors.As(err, &api) || api.Kind != "invalid_params" {
+					t.Fatalf("expected invalid_params, got %v", err)
+				}
+			} else if (err != nil) != (tt.run == "") {
+				t.Fatalf("run = %q, err = %v", tt.run, err)
+			}
+			if string(fake.byMethod["terminal.run"]) != tt.run || (fake.byMethod["templates.list"] != nil) != tt.local || fake.byMethod["terminal.wait"] != nil || fake.byMethod["terminal.send"] != nil {
+				t.Fatalf("requests = %v, err = %v", fake.seen, err)
+			}
+			if tt.name == "remote failure" && (!strings.Contains(string(raw), "dialog") || !strings.Contains(string(raw), "do not send the task alone")) {
+				t.Fatal(string(raw))
+			}
+			if tt.name == "remote" || tt.name == "remote failure" {
+				if !strings.Contains(string(raw), `"sent":false`) || !strings.Contains(string(raw), `"address":"box/t8"`) {
+					t.Fatal(string(raw))
+				}
+			} else if string(raw) != tt.reply {
+				t.Fatal(string(raw))
+			}
+		})
 	}
 }
