@@ -366,9 +366,9 @@ func loadHC(ctx context.Context, flags commonFlags) (*herdr.Schema, herdr.Backen
 	if err != nil {
 		return nil, nil, err
 	}
-	// `hc schema` asks, and may start, a core, and hc drops a config file the
-	// bridge can still read a socket from: name that one. Never a default path,
-	// as a core hands HC_SOCKET to its terminals, over their HC_SESSION.
+	// hc may reject a config file the bridge reads a socket from, so name that
+	// socket. Never a default one: a core started with HC_SOCKET passes it to its
+	// terminals, where it overrides HC_SESSION.
 	if config.SocketFromFile {
 		if err := os.Setenv("HC_SOCKET", config.Socket); err != nil {
 			return nil, nil, fmt.Errorf("set HC_SOCKET: %w", err)

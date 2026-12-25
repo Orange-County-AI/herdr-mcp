@@ -194,15 +194,6 @@ herdr-mcp stdio --backend hc
 > user**, through `machine_exec` and the `file_*` and `terminal_*` tools, on
 > every machine `hc` has added. Unauthenticated, `serve` accepts any local process.
 
-To leave out the tools that run commands, type or touch files, extend the default
-deny list:
-
-```sh
-herdr-mcp stdio --backend hc --deny-methods 'hello,rpc.discover,server.stop,server.restart,machine.add,machine.rename,machine.rm,machine.exec,file.*,terminal.run,terminal.send,terminal.keys,terminal.put'
-```
-
-Clients can still read, interrupt and kill terminals.
-
 **Tools and policy.** Tools come from `hc schema`, one per method:
 `terminal.list` becomes `terminal_list`. Left out by default are `hello`,
 `rpc.discover`, `server.stop`, `server.restart`, `machine.add`, `machine.rename`

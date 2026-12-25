@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -39,9 +38,6 @@ func (c *Client) Socket() string { return c.Config.Socket }
 // Call runs one hc method. A *herdr.UnavailableError means the request was not
 // sent; any failure after sending leaves its outcome unknown.
 func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-	if len(params) == 0 || string(params) == "null" {
-		params = json.RawMessage(`{}`)
-	}
 	if c.Caller != "" && c.TakesCaller[method] {
 		var err error
 		if params, err = withCaller(params, c.Caller); err != nil {
@@ -51,7 +47,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 
 	budget := c.budget(method, params)
 	started := time.Now()
-	conn, _, err := c.connect(ctx, method, started.Add(budget))
+	conn, _, err := c.connect(ctx, started.Add(budget))
 	if err != nil {
 		return nil, err
 	}
@@ -60,18 +56,9 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	defer stopCancel()
 
 	result, err := c.exchange(conn, method, params, func(err error) error {
-		switch {
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return fmt.Errorf("%s hit the caller's deadline: %w", method, ctx.Err())
-		case ctx.Err() != nil:
-			return fmt.Errorf("%s was cancelled by the caller: %w", method, ctx.Err())
-		case errors.Is(err, os.ErrDeadlineExceeded):
-			return fmt.Errorf("hc did not answer %s within %s", method, budget.Round(time.Millisecond))
-		default:
-			return fmt.Errorf("lost the connection to hc during %s: %w", method, err)
-		}
+		return herdr.CallFailure(ctx, method, time.Since(started), budget, err)
 	})
-	var refused *Error
+	var refused *herdr.APIError
 	if err != nil && !errors.As(err, &refused) {
 		return nil, fmt.Errorf("%w; the outcome is unknown: it may have run, so check before retrying", err)
 	}
@@ -80,7 +67,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 
 // Ping is a hello: it reports the core's version and protocol generation.
 func (c *Client) Ping(ctx context.Context) (version string, protocol int, err error) {
-	conn, version, err := c.connect(ctx, "hello", time.Now().Add(c.budget("hello", nil)))
+	conn, version, err := c.connect(ctx, time.Now().Add(c.budget("hello", nil)))
 	if err != nil {
 		return "", 0, err
 	}
@@ -89,7 +76,7 @@ func (c *Client) Ping(ctx context.Context) (version string, protocol int, err er
 }
 
 // connect dials and greets the core, leaving the connection ready for a request.
-func (c *Client) connect(ctx context.Context, method string, deadline time.Time) (net.Conn, string, error) {
+func (c *Client) connect(ctx context.Context, deadline time.Time) (net.Conn, string, error) {
 	conn, err := herdr.Dial(ctx, c.Config.Socket)
 	if err != nil {
 		return nil, "", err
@@ -97,7 +84,7 @@ func (c *Client) connect(ctx context.Context, method string, deadline time.Time)
 	if earlier, ok := ctx.Deadline(); ok && earlier.Before(deadline) {
 		deadline = earlier
 	}
-	version, err := c.hello(ctx, conn, method, deadline)
+	version, err := c.hello(ctx, conn, deadline)
 	if err != nil {
 		_ = conn.Close()
 		return nil, "", err
@@ -105,17 +92,13 @@ func (c *Client) connect(ctx context.Context, method string, deadline time.Time)
 	return conn, version, nil
 }
 
-func (c *Client) hello(ctx context.Context, conn net.Conn, method string, deadline time.Time) (string, error) {
+func (c *Client) hello(ctx context.Context, conn net.Conn, deadline time.Time) (string, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return "", fmt.Errorf("set hc socket deadline: %w", err)
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
 	result, err := c.exchange(conn, "hello", json.RawMessage(fmt.Sprintf(`{"generation":%d}`, generation)), func(err error) error {
-		// A caller that left says nothing about the core.
-		if ctx.Err() != nil {
-			return fmt.Errorf("%s was not sent: %w", method, ctx.Err())
-		}
 		return &herdr.UnavailableError{SocketPath: c.Config.Socket, Err: err}
 	})
 	if err != nil {
@@ -134,22 +117,21 @@ func (c *Client) hello(ctx context.Context, conn net.Conn, method string, deadli
 	return reply.Version, nil
 }
 
-// Error is the core's own answer to a call, so its outcome is known.
-type Error struct{ Message string }
-
-func (e *Error) Error() string { return e.Message }
-
+// exchange returns the core's own error as a *herdr.APIError: hc's numeric code
+// is left out, and the call's outcome is known.
 func (c *Client) exchange(conn net.Conn, method string, params json.RawMessage, failed func(error) error) (json.RawMessage, error) {
 	request := herdr.Request{JSONRPC: "2.0", ID: fmt.Sprintf("herdr-mcp:%d", c.sequence.Add(1)), Method: method, Params: params}
 	result, failure, err := herdr.Exchange(conn, request, failed)
 	if err != nil || failure == nil {
 		return result, err
 	}
-	var reply Error
+	var reply struct {
+		Message string `json:"message"`
+	}
 	if json.Unmarshal(failure, &reply) != nil || reply.Message == "" {
 		reply.Message = string(failure)
 	}
-	return nil, &reply
+	return nil, &herdr.APIError{Message: reply.Message}
 }
 
 func withCaller(params json.RawMessage, caller string) (json.RawMessage, error) {

@@ -50,9 +50,6 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		return nil, nil, fmt.Errorf("decode hc schema: %w", err)
 	}
-	if len(document.Methods) == 0 {
-		return nil, nil, fmt.Errorf("hc schema listed no methods; check which hc is on PATH")
-	}
 
 	definitions := map[string]any{}
 	for name, definition := range document.Components.Schemas {
@@ -100,10 +97,9 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		return nil, nil, fmt.Errorf("encode hc schema: %w", err)
 	}
 	return &herdr.Schema{
-		Protocol:      generation,
-		SchemaVersion: 1,
-		Schemas:       map[string]json.RawMessage{"request": request},
-		Digest:        fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
-		Descriptions:  descriptions,
+		Protocol:     generation,
+		Schemas:      map[string]json.RawMessage{"request": request},
+		Digest:       fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
+		Descriptions: descriptions,
 	}, takesCaller, nil
 }
