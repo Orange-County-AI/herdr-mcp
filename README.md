@@ -224,6 +224,16 @@ share a name, so one client's wait can use up the turn another client's send
 started. A failed call also carries `hc`'s `kind` and `hint`, when `hc` sends
 them.
 
+**First task.** Give `terminal_run` a `task` to start an agent with its first
+message. A template gets it after its own text; any other program only if it
+reports `idle` within 45 s. The result keeps the terminal's address, and
+`first_message.sent` is `true` (typed), `false` (not typed) or `null` (unknown,
+such as a send still held at 55 s while a person types: read the screen before
+resending). With `on`, even naming this machine, a template takes its task in
+`argv`, after its name. `wait` is refused with `task` except for a template
+without `on`. `task` is offered only while `templates_list`, `terminal_wait` and
+`terminal_send` are.
+
 **Text and binary.** Commands, files and reads use plain text: `machine_exec`
 takes `input`, `file_write` `text`, and `terminal_put` `text` or `base64`.
 Output that isn't UTF-8 comes back unaltered as `stdout_base64` or

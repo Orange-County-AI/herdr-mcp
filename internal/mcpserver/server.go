@@ -147,9 +147,17 @@ func (s *Server) register(schema *herdr.Schema) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	offered := map[string]bool{}
+	for _, method := range methods {
+		offered[method.Method] = true
+	}
 	fresh := make(map[string]struct{}, len(methods))
 	for _, method := range methods {
 		definition := method
+		if definition.Method == "terminal.run" && !(offered["templates.list"] && offered["terminal.wait"] && offered["terminal.send"]) {
+			props, _ := definition.InputSchema["properties"].(map[string]any)
+			delete(props, "task")
+		}
 		if s.Machines != nil && routable(definition.Method) {
 			definition.InputSchema = withMachineArgument(definition.InputSchema)
 		}
