@@ -191,16 +191,17 @@ herdr-mcp stdio --backend hc
 
 > [!WARNING]
 > **Any connected client can run commands and read or change files as your
-> user**, through `machine_exec` and `file_write` as well as `file_read`,
-> `file_edit` and the `terminal_*` tools. With `on`, that reaches every machine
-> `hc` has added. Without authentication, `serve` accepts any local process.
+> user**, through `machine_exec` and the `file_*` and `terminal_*` tools, on
+> every machine `hc` has added. Unauthenticated, `serve` accepts any local process.
 
-To let clients look but not act, allow only the methods they need:
+To leave out the tools that run commands, type or touch files, extend the default
+deny list:
 
 ```sh
-herdr-mcp serve --backend hc \
-  --allow-methods 'terminal.list,terminal.get,terminal.read,terminal.wait'
+herdr-mcp stdio --backend hc --deny-methods 'hello,rpc.discover,server.stop,server.restart,machine.add,machine.rename,machine.rm,machine.exec,file.*,terminal.run,terminal.send,terminal.keys,terminal.put'
 ```
+
+Clients can still read, interrupt and kill terminals.
 
 **Tools and policy.** Tools come from `hc schema`, one per method:
 `terminal.list` becomes `terminal_list`. Left out by default are `hello`,
@@ -216,18 +217,17 @@ core as they do for `hc`; `--socket` is refused. Starting the bridge runs
 startup: there is no cached schema and no fallback to classic Herdr. Restart the
 bridge after updating `hc` to pick up new methods.
 
-**Calls.** hc holds `terminal_send` and `terminal_keys` while a person is typing,
-so they can take minutes. If a call times out or loses its connection, the error
-says the outcome is unknown; the bridge never resends it, and the next call
-reconnects. Methods that take a `caller` get `herdr-mcp:<pid>`, so a wait after a
-send waits for the turn it started. Under `stdio`, they get the `hc` terminal the
-bridge runs in instead, if it belongs to that core. `serve` never reads
-`HC_TERMINAL_ID`, and all its clients share one caller.
+**Calls.** `terminal_send` and `terminal_keys` wait for a person typing in that
+terminal to pause, which can take minutes. If a call times out or loses its
+connection after it was sent, the error says the outcome is unknown, and the
+bridge doesn't resend it. hc tracks senders, so `terminal_wait` after your
+`terminal_send` waits for that turn. The bridge's sender name is
+`herdr-mcp:<pid>` or, for `stdio` inside a terminal of the same core, that
+terminal's ID. All clients of one `serve` share a name.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
-machine routing and schema refresh. For another machine, use hc's own `on`
-argument or a `machine/t7` terminal address.
-
+machine routing and schema refresh. To reach another machine, use a tool's `on`
+argument or a terminal address such as `box/t7`.
 
 ## Streamable HTTP protocol support
 
