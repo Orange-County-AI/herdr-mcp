@@ -211,9 +211,11 @@ fails, so does startup: there is no cached schema and no fallback to classic
 Herdr. Restart the bridge after updating `hc` to pick up new methods.
 
 **Calls.** `terminal_send` and `terminal_keys` wait for a person typing in that
-terminal to pause, which can take minutes. If a call times out or loses its
-connection after it was sent, the error says the outcome is unknown, and the
-bridge doesn't resend it. hc tracks senders, so `terminal_wait` after your
+terminal to pause, which can take minutes. If a call hits the bridge's own
+timeout or loses its connection to `hc` after it was sent, the error says the
+outcome is unknown, and the bridge doesn't resend it. When `hc` reports a lost
+or unanswered line to another machine, the action may still have happened there,
+so check before retrying. hc tracks senders, so `terminal_wait` after your
 `terminal_send` waits for that turn. The bridge's sender name is
 `herdr-mcp:<pid>` or, for `stdio` inside a terminal of the same core, that
 terminal's ID. `terminal_wait` with `children` needs a `terminal` unless the

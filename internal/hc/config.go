@@ -28,9 +28,9 @@ type Config struct {
 	MachineTimeout time.Duration
 }
 
-// LoadConfig follows hc's socket rules (paths.rs) but checks only the keys it
-// reads. hc ignores the whole file for a bad value in any other, so `hc` in a
-// shell can then reach a different core than this socket.
+// LoadConfig follows hc's socket rules (paths.rs) but reads each key it needs
+// on its own. hc ignores the whole file for one bad value, so `hc` in a shell
+// can then reach a different core than this socket.
 func LoadConfig() (Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -38,32 +38,28 @@ func LoadConfig() (Config, error) {
 	}
 	var file struct {
 		Socket         string
-		WaitTimeout    *float64
-		MachineTimeout *float64
+		WaitTimeout    float64
+		MachineTimeout float64
 	}
 	path := filepath.Join(envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "herdr-core", "config.toml")
 	// Keys are looked up exactly, as hc does: decoding into a struct would
 	// also accept SOCKET, which hc ignores.
 	var keys map[string]toml.Primitive
-	metadata, err := toml.DecodeFile(path, &keys)
+	// A missing or malformed file yields no keys, so the defaults apply.
+	metadata, _ := toml.DecodeFile(path, &keys)
 	for name, field := range map[string]any{"socket": &file.Socket, "wait_timeout": &file.WaitTimeout, "machine_timeout": &file.MachineTimeout} {
-		if value, set := keys[name]; set && err == nil {
-			err = metadata.PrimitiveDecode(value, field)
+		if value, set := keys[name]; set {
+			// A key that fails to decode stays unset and costs no other key.
+			_ = metadata.PrimitiveDecode(value, field)
 		}
 	}
-	if err != nil {
-		// A missing or broken config is ignored, as hc ignores it here.
-		file.Socket, file.WaitTimeout, file.MachineTimeout = "", nil, nil
-	}
 
-	config := Config{Socket: os.Getenv("HC_SOCKET"), WaitTimeout: defaultWaitTimeout, MachineTimeout: defaultMachineTimeout}
 	// The file only lengthens a timeout: hc waits its default when it rejects
-	// the file for a key not read here.
-	if file.WaitTimeout != nil {
-		config.WaitTimeout = max(defaultWaitTimeout, seconds(*file.WaitTimeout))
-	}
-	if file.MachineTimeout != nil {
-		config.MachineTimeout = max(defaultMachineTimeout, seconds(*file.MachineTimeout))
+	// the file for a bad value.
+	config := Config{
+		Socket:         os.Getenv("HC_SOCKET"),
+		WaitTimeout:    max(defaultWaitTimeout, seconds(file.WaitTimeout)),
+		MachineTimeout: max(defaultMachineTimeout, seconds(file.MachineTimeout)),
 	}
 	if config.Socket == "" {
 		config.Socket, config.SocketFromFile = file.Socket, file.Socket != ""

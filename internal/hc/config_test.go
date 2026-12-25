@@ -80,6 +80,16 @@ func TestLoadConfigFollowsHCSocketRules(t *testing.T) {
 	if config := load(t); config.WaitTimeout != 10*time.Minute || config.MachineTimeout != 30*time.Second {
 		t.Fatalf("configured = %+v", config)
 	}
+	writeConfig(t, filepath.Join(root, "xdg"), "socket = \"/kept.sock\"\nwait_timeout = \"600\"\nmachine_timeout = 600\n")
+	want("/kept.sock")
+	if config := load(t); config.WaitTimeout != 180*time.Second || config.MachineTimeout != 10*time.Minute {
+		t.Fatalf("beside a bad timeout = %+v", config)
+	}
+	writeConfig(t, filepath.Join(root, "xdg"), "socket = 5\nwait_timeout = 600\n")
+	want(filepath.Join(root, "runtime", "herdr-core", "work.sock"))
+	if config := load(t); config.SocketFromFile || config.WaitTimeout != 10*time.Minute {
+		t.Fatalf("beside a bad socket = %+v", config)
+	}
 	writeConfig(t, filepath.Join(root, "xdg"), `socket = "/from/xdg.sock"`)
 	want("/from/xdg.sock")
 	t.Setenv("HC_SOCKET", "/from/env.sock")
