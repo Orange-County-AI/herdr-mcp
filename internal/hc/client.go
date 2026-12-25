@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +32,8 @@ type Client struct {
 	// CallTimeout overrides the per-method budget, for tests.
 	CallTimeout func(method string, params json.RawMessage) time.Duration
 	sequence    atomic.Uint64
+	coreOnce    sync.Once
+	coreID      string
 }
 
 // Socket is the path this client dials.
@@ -50,11 +54,14 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 
 	budget := c.budget(method, params)
 	started := time.Now()
-	conn, _, err := c.connect(ctx, started.Add(budget))
+	conn, _, changed, err := c.connect(ctx, started.Add(budget))
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	if changed && strings.HasPrefix(method, "terminal.") {
+		return nil, fmt.Errorf("nothing was sent: a different hc core now answers at %s, so t7 and other terminal IDs may name other terminals. Ask your user to restart herdr-mcp, then find terminals again with terminal_list", c.Socket())
+	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
 
@@ -73,7 +80,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 
 // Ping is a hello: it reports the core's version and protocol generation.
 func (c *Client) Ping(ctx context.Context) (version string, protocol int, err error) {
-	conn, version, err := c.connect(ctx, time.Now().Add(c.budget("hello", nil)))
+	conn, version, _, err := c.connect(ctx, time.Now().Add(c.budget("hello", nil)))
 	if err != nil {
 		return "", 0, err
 	}
@@ -82,25 +89,25 @@ func (c *Client) Ping(ctx context.Context) (version string, protocol int, err er
 }
 
 // connect dials and greets the core, leaving the connection ready for a request.
-func (c *Client) connect(ctx context.Context, deadline time.Time) (net.Conn, string, error) {
+func (c *Client) connect(ctx context.Context, deadline time.Time) (net.Conn, string, bool, error) {
 	conn, err := herdr.Dial(ctx, c.Config.Socket)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	// The context's deadline stays off the socket: a read can time out before
 	// ctx.Err is set and report a budget that never elapsed. hello and Call close
 	// the connection when the context ends.
-	version, err := c.hello(ctx, conn, deadline)
+	version, changed, err := c.hello(ctx, conn, deadline)
 	if err != nil {
 		_ = conn.Close()
-		return nil, "", err
+		return nil, "", false, err
 	}
-	return conn, version, nil
+	return conn, version, changed, nil
 }
 
-func (c *Client) hello(ctx context.Context, conn net.Conn, deadline time.Time) (string, error) {
+func (c *Client) hello(ctx context.Context, conn net.Conn, deadline time.Time) (string, bool, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
-		return "", fmt.Errorf("set hc socket deadline: %w", err)
+		return "", false, fmt.Errorf("set hc socket deadline: %w", err)
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopCancel()
@@ -108,19 +115,23 @@ func (c *Client) hello(ctx context.Context, conn net.Conn, deadline time.Time) (
 		return &herdr.UnavailableError{SocketPath: c.Config.Socket, Err: err}
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var reply struct {
 		Generation int    `json:"generation"`
 		Version    string `json:"version"`
+		Core       struct {
+			ID string `json:"id"`
+		} `json:"core"`
 	}
 	if err := json.Unmarshal(result, &reply); err != nil {
-		return "", fmt.Errorf("decode hello result: %w", err)
+		return "", false, fmt.Errorf("decode hello result: %w", err)
 	}
 	if reply.Generation != generation {
-		return "", fmt.Errorf("hc speaks protocol generation %d, but this herdr-mcp needs %d; install versions that match", reply.Generation, generation)
+		return "", false, fmt.Errorf("hc speaks protocol generation %d, but this herdr-mcp needs %d; install versions that match", reply.Generation, generation)
 	}
-	return reply.Version, nil
+	c.coreOnce.Do(func() { c.coreID = reply.Core.ID })
+	return reply.Version, reply.Core.ID != c.coreID, nil
 }
 
 // exchange returns the core's own error as a *herdr.APIError: hc's numeric code
