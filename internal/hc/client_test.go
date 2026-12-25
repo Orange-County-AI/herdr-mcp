@@ -145,7 +145,7 @@ func TestDroppedCallIsUnknownAndNotResent(t *testing.T) {
 	}))
 	queue := herdr.NewQueue(context.Background(), client(fake.socket), 1)
 	_, err := queue.Call(context.Background(), "terminal.kill", nil)
-	if err == nil || !strings.HasSuffix(err.Error(), "the outcome is unknown; check before retrying") {
+	if err == nil || !strings.HasSuffix(err.Error(), "the outcome is unknown: it may have run, so check before retrying") {
 		t.Fatalf("error = %v", err)
 	}
 	if _, err := queue.Call(context.Background(), "terminal.list", nil); err != nil {

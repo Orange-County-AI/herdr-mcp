@@ -72,7 +72,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	})
 	var refused *Error
 	if err != nil && !errors.As(err, &refused) {
-		return nil, fmt.Errorf("%w; the outcome is unknown; check before retrying", err)
+		return nil, fmt.Errorf("%w; the outcome is unknown: it may have run, so check before retrying", err)
 	}
 	return result, err
 }
@@ -128,7 +128,7 @@ func (c *Client) hello(ctx context.Context, conn net.Conn, method string, deadli
 		return "", fmt.Errorf("decode hello result: %w", err)
 	}
 	if reply.Generation != generation {
-		return "", fmt.Errorf("hc speaks protocol generation %d, not %d", reply.Generation, generation)
+		return "", fmt.Errorf("hc speaks protocol generation %d, but this herdr-mcp needs %d; install versions that match", reply.Generation, generation)
 	}
 	return reply.Version, nil
 }

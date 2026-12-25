@@ -51,7 +51,7 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		return nil, nil, fmt.Errorf("decode hc schema: %w", err)
 	}
 	if len(document.Methods) == 0 {
-		return nil, nil, fmt.Errorf("hc schema lists no methods")
+		return nil, nil, fmt.Errorf("hc schema listed no methods; check which hc is on PATH")
 	}
 
 	definitions := map[string]any{}

@@ -32,7 +32,7 @@ const schemaLoadBudget = 20 * time.Second
 
 const defaultDenyMethods = "events.subscribe,pane.report_agent,pane.report_agent_session,pane.report_metadata,workspace.report_metadata,pane.clear_agent_authority,pane.release_agent,pane.graphics.*,server.ssh_agent.register"
 
-const hcInstructions = "This server exposes the herdr-core (hc) API: each tool is one hc method, with underscores in the tool name for the dots (terminal_list calls terminal.list)."
+const hcInstructions = "Each tool calls one herdr-core (hc) method, named with underscores for dots: terminal_list calls terminal.list."
 
 type commonFlags struct {
 	experimentalEvents bool // stdio only
@@ -305,7 +305,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 	flags.StringVar(&common.herdrBinary, "herdr-bin", envDefault("HERDR_BIN", "herdr"), "Herdr binary used to load the API schema")
 	flags.StringVar(&common.denyMethods, "deny-methods", envDefault("HERDR_MCP_DENY_METHODS", defaultDenyMethods), "comma-separated method globs to omit")
 	flags.IntVar(&common.concurrency, "max-concurrent", envInt("HERDR_MCP_MAX_CONCURRENT", 8), "simultaneous Herdr calls; further calls queue")
-	flags.IntVar(&common.longConcurrency, "max-long-concurrent", envInt("HERDR_MCP_MAX_LONG_CONCURRENT", 64), "simultaneous long-poll calls (agent_wait, events_wait, pane_wait_for_output, agent_prompt)")
+	flags.IntVar(&common.longConcurrency, "max-long-concurrent", envInt("HERDR_MCP_MAX_LONG_CONCURRENT", 64), "simultaneous long-poll calls (agent_wait, events_wait, pane_wait_for_output, agent_prompt; with hc: terminal_run, terminal_send, terminal_wait, terminal_keys, terminal_interrupt, machine_exec)")
 	flags.IntVar(&common.queueDepth, "queue-depth", envInt("HERDR_MCP_QUEUE_DEPTH", 256), "calls allowed to wait per lane before new ones are shed")
 	flags.DurationVar(&common.outageGrace, "outage-grace", envDuration("HERDR_MCP_OUTAGE_GRACE", 2*time.Minute), "how long a call waits for an unreachable Herdr before failing")
 	flags.BoolVar(&common.machines, "machines", envBool("HERDR_MCP_MACHINES", true), "accept a \"machine\" argument routing calls to local sessions and saved Herdr SSH machines")
@@ -315,7 +315,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 }
 
 func addBackendFlag(flags *flag.FlagSet, common *commonFlags) {
-	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to bridge: herdr, or hc (herdr-core, found on PATH)")
+	flags.StringVar(&common.backend, "backend", "herdr", "terminal runtime to use: herdr, or hc (herdr-core; runs hc from PATH and has its own default for --deny-methods)")
 }
 
 // selectBackend applies what --backend hc changes about the common flags.
@@ -330,10 +330,10 @@ func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 	explicit := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	if explicit["socket"] {
-		return errors.New("--socket does not apply to --backend hc; set HC_SOCKET")
+		return errors.New("--backend hc does not use --socket; set HC_SOCKET instead")
 	}
 	if common.experimentalEvents {
-		return errors.New("--experimental-events does not work with --backend hc")
+		return errors.New("--experimental-events works only with --backend herdr; remove it to use hc")
 	}
 	if _, set := os.LookupEnv("HERDR_MCP_DENY_METHODS"); !set && !explicit["deny-methods"] {
 		common.denyMethods = hc.DefaultDenyMethods
@@ -423,7 +423,7 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		return nil, pingErr
 	case pingErr != nil:
 		queue.MarkUnreachable(pingErr)
-		bundle.Notes = append(bundle.Notes, fmt.Sprintf("Herdr socket %s is not answering yet (%v); tools are registered and calls will wait for it", client.Socket(), pingErr))
+		bundle.Notes = append(bundle.Notes, fmt.Sprintf("socket %s is not answering yet (%v); tools are registered and calls will wait for it", client.Socket(), pingErr))
 	case protocol != schema.Protocol && strict:
 		return nil, fmt.Errorf("protocol mismatch: %s reports schema protocol %d, socket reports %d", flags.herdrBinary, schema.Protocol, protocol)
 	default:
@@ -586,7 +586,7 @@ func closeMachines(bundle *runtimeBundle) {
 
 func describeMachineRouting(ctx context.Context, bundle *runtimeBundle, flags commonFlags) string {
 	if bundle.Machines == nil {
-		return "routing disabled; tools target the local session only"
+		return "routing disabled; every tool uses the startup socket"
 	}
 	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -673,8 +673,12 @@ usage:
   herdr-mcp install-service [flags]  install and start a systemd user service
   herdr-mcp version
 
-Tools take an optional "machine" argument naming a saved Herdr SSH machine
-(see machine_list); omit it for the local session.
+serve and stdio use classic Herdr unless you pass --backend hc, which uses
+herdr-core (hc). By default, hc's tools let any connected client run commands
+and write files.
+
+With classic Herdr, tools take an optional "machine" argument naming a saved
+SSH machine (see machine_list); omit it for the local session.
 
 Run "herdr-mcp <command> -h" for command flags.`)
 }
