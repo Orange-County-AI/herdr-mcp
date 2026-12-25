@@ -372,6 +372,11 @@ func errorResult(method string, err error, notes ...string) *mcp.CallToolResult 
 		if refused.Hint != "" {
 			fields["hint"] = refused.Hint
 		}
+		// The hint may name --force, and not every client shows its model the
+		// server instructions.
+		if refused.Kind == "blocked" {
+			notes = append(notes, "A person decides this. Use force or terminal_keys only when your user tells you the answer.")
+		}
 	}
 	payload, _ := json.Marshal(fields)
 	content := []mcp.Content{&mcp.TextContent{Text: string(payload)}}

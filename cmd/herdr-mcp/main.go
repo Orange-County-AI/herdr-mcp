@@ -41,7 +41,7 @@ To delegate, call terminal_run without wait, keep working, then call terminal_wa
 
 hc sends a first task only for templates (templates_list): argv is the template, then the task. If first_message.sent is false, read the screen before sending it yourself; if started is false, a wait can end before the task begins, so check the screen. Start other agents without a task, call terminal_wait, check the screen, then use terminal_send.
 
-Status blocked means a person is needed: read the screen and ask your user. Don't answer for them with force or terminal_keys.
+Status blocked means a person is needed: read the screen and ask your user. Don't answer for them with force, terminal_keys or an hc command.
 
 terminal_list includes the user's other work. Clean up (terminal_kill, terminal_rm) only what you started, once it's no longer needed.
 
