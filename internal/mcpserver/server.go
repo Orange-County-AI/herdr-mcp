@@ -400,6 +400,10 @@ func isReadOnly(method string) bool {
 	if method == "ping" || method == "session.snapshot" || method == "server.status" {
 		return true
 	}
+	// hc's wait can remove a finished terminal started with rm.
+	if method == "terminal.wait" {
+		return false
+	}
 	for _, suffix := range []string{
 		".list", ".get", ".read", ".explain", ".info", ".current", ".snapshot",
 		".export", ".wait", ".wait_for_output", ".neighbor", ".edges", ".process_info",

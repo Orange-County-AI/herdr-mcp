@@ -44,6 +44,7 @@ var longPollMethods = map[string]bool{
 	// hc: each can stay open for minutes, on a person or on the program.
 	"terminal.run":       true,
 	"terminal.send":      true,
+	"terminal.put":       true,
 	"terminal.wait":      true,
 	"terminal.keys":      true,
 	"terminal.interrupt": true,

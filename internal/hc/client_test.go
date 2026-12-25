@@ -192,33 +192,37 @@ func TestExpiryIsUnknown(t *testing.T) {
 }
 
 func TestBlockedWaitDoesNotDelayOtherCalls(t *testing.T) {
-	release := make(chan struct{})
-	waiting := make(chan struct{})
-	fake := fakeCore(t, greetThen(func(method string) string {
-		if method == "terminal.wait" {
-			close(waiting)
-			<-release
-		}
-		return done
-	}))
-	queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
-	queue.Concurrency = 1
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	finished := make(chan error, 1)
-	go func() {
-		_, err := queue.Call(ctx, "terminal.wait", nil)
-		finished <- err
-	}()
-	<-waiting
-	for _, method := range []string{"terminal.send", "terminal.list"} {
-		if _, err := queue.Call(ctx, method, nil); err != nil {
-			t.Fatalf("%s behind a wait: %v", method, err)
-		}
-	}
-	close(release)
-	if err := <-finished; err != nil {
-		t.Fatal(err)
+	for _, blocked := range []string{"terminal.wait", "terminal.put"} {
+		t.Run(blocked, func(t *testing.T) {
+			release := make(chan struct{})
+			waiting := make(chan struct{})
+			fake := fakeCore(t, greetThen(func(method string) string {
+				if method == blocked {
+					close(waiting)
+					<-release
+				}
+				return done
+			}))
+			queue := herdr.NewQueue(context.Background(), client(t, fake.socket), 1)
+			queue.Concurrency = 1
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			finished := make(chan error, 1)
+			go func() {
+				_, err := queue.Call(ctx, blocked, nil)
+				finished <- err
+			}()
+			<-waiting
+			for _, method := range []string{"terminal.send", "terminal.list"} {
+				if _, err := queue.Call(ctx, method, nil); err != nil {
+					t.Fatalf("%s behind %s: %v", method, blocked, err)
+				}
+			}
+			close(release)
+			if err := <-finished; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

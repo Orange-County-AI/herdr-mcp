@@ -136,6 +136,10 @@ func TestStdioBackendHC(t *testing.T) {
 		if tool.Name == "server_status" && !tool.Annotations.ReadOnlyHint {
 			t.Errorf("server_status is not read-only")
 		}
+		// A wait removes a finished terminal started with rm.
+		if tool.Name == "terminal_wait" && (tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint) {
+			t.Errorf("terminal_wait is advertised as read-only or idempotent")
+		}
 	}
 	slices.Sort(destructive)
 	want := []string{
