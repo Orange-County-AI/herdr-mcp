@@ -27,34 +27,19 @@ func (c *Client) runTask(ctx context.Context, args map[string]json.RawMessage) (
 	if strings.TrimSpace(task) == "" {
 		return run()
 	}
-	lookup := func(method string, dst any) error {
-		raw, err := c.Call(ctx, method, json.RawMessage(`{}`))
-		if err == nil {
-			err = json.Unmarshal(raw, dst)
-		}
-		if err != nil {
-			return fmt.Errorf("nothing was started: %w", err)
-		}
-		return nil
-	}
 	var on string
-	if json.Unmarshal(args["on"], &on) == nil && on != "" {
-		var status struct{ Core struct{ Name, ID string } }
-		if err := lookup("server.status", &status); err != nil {
-			return nil, err
-		}
-		if on == status.Core.Name || on == status.Core.ID {
-			delete(args, "on")
-			on = ""
-		}
-	}
-	var argv []string
+	_ = json.Unmarshal(args["on"], &on)
+	var argv []any
 	if on == "" && json.Unmarshal(args["argv"], &argv) == nil && len(argv) > 0 {
 		var list struct {
 			Templates []struct{ Name, Error string }
 		}
-		if err := lookup("templates.list", &list); err != nil {
-			return nil, err
+		raw, err := c.Call(ctx, "templates.list", json.RawMessage(`{}`))
+		if err == nil {
+			err = json.Unmarshal(raw, &list)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("nothing was started: %w", err)
 		}
 		for _, t := range list.Templates {
 			if t.Name == argv[0] && t.Error == "" {
@@ -114,13 +99,13 @@ func (c *Client) firstMessage(ctx context.Context, address, task string) map[str
 			return notTyped(fmt.Sprintf("the agent did not report idle within %g s", readyTimeout.Seconds()))
 		}
 		params, _ := json.Marshal(map[string]any{"terminal": address, "timeout": remaining})
-		raw, err := c.Call(ctx, "terminal.wait", params)
-		if err != nil {
-			return notTyped(taskReason(err))
-		}
 		var wait struct{ Reason, Status string }
-		if err := json.Unmarshal(raw, &wait); err != nil {
-			return notTyped(err.Error())
+		raw, err := c.Call(ctx, "terminal.wait", params)
+		if err == nil {
+			err = json.Unmarshal(raw, &wait)
+		}
+		if err != nil {
+			return notTyped("the readiness wait failed, so the task was not typed: " + taskReason(err))
 		}
 		if wait.Reason == "message" {
 			continue
