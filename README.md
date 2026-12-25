@@ -213,10 +213,10 @@ and `machine.rm`. Setting `--deny-methods` or `HERDR_MCP_DENY_METHODS`
 
 **Which core.** `hc` must be on `PATH`. The bridge picks the socket from
 `HC_SOCKET`, else `socket` in hc's config (even if `hc` rejects the rest of that
-file), else `HC_SESSION`. Starting the bridge runs `hc schema` on that socket,
-which starts a core if none is running. If that fails, so does
-startup: there is no cached schema and no fallback to classic Herdr. Restart the
-bridge after updating `hc` to pick up new methods.
+file), else `HC_SESSION`. Starting the bridge runs `hc schema` (with `HC_SOCKET`
+set to a socket from the config), which starts a core if none is running. If that
+fails, so does startup: there is no cached schema and no fallback to classic
+Herdr. Restart the bridge after updating `hc` to pick up new methods.
 
 **Calls.** `terminal_send` and `terminal_keys` wait for a person typing in that
 terminal to pause, which can take minutes. If a call times out or loses its

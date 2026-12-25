@@ -254,13 +254,14 @@ func TestBackendHCRefusesWhatItCannotDo(t *testing.T) {
 	}
 }
 
-// hc drops its whole config file for one bad value the bridge never reads, so
-// `hc schema` has to be asked on the socket the bridge calls.
-func TestBackendHCAsksHCSchemaOnItsOwnSocket(t *testing.T) {
+// hc drops its whole config file for one bad value the bridge never reads, so a
+// socket from that file is named to `hc schema`. A default path is not: a core
+// started with HC_SOCKET hands it to its terminals, over their HC_SESSION.
+func TestBackendHCPassesOnlyAConfigSocketToHCSchema(t *testing.T) {
 	root := hcEnvironment(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	check := func(socket string) {
+	check := func(passed, socket string) {
 		t.Helper()
 		os.Unsetenv("HC_SOCKET") // hcEnvironment restores it
 		bundle, err := buildRuntime(ctx, commonFlags{backend: "hc"}, false)
@@ -271,11 +272,11 @@ func TestBackendHCAsksHCSchemaOnItsOwnSocket(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.TrimSpace(string(asked)); got != socket || bundle.Client.Socket() != socket {
-			t.Fatalf("schema asked %q, calls go to %q, want %q", got, bundle.Client.Socket(), socket)
+		if got := strings.TrimSpace(string(asked)); got != passed || bundle.Client.Socket() != socket {
+			t.Fatalf("hc schema got HC_SOCKET %q, want %q; calls go to %q, want %q", got, passed, bundle.Client.Socket(), socket)
 		}
 	}
-	check(filepath.Join(root, "herdr-core", "default.sock"))
+	check("", filepath.Join(root, "herdr-core", "default.sock"))
 
 	other := filepath.Join(root, "other.sock")
 	if err := os.MkdirAll(filepath.Join(root, "herdr-core"), 0o700); err != nil {
@@ -285,7 +286,7 @@ func TestBackendHCAsksHCSchemaOnItsOwnSocket(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "herdr-core", "config.toml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	check(other)
+	check(other, other)
 }
 
 func TestBackendHCNeverFallsBackToClassic(t *testing.T) {

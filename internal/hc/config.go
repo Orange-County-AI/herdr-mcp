@@ -23,6 +23,7 @@ var runUserDir = "/run/user"
 // Config is what the bridge needs from hc's environment and config file.
 type Config struct {
 	Socket         string
+	SocketFromFile bool // Socket is the config file's, not HC_SOCKET or a default
 	WaitTimeout    time.Duration
 	MachineTimeout time.Duration
 }
@@ -63,7 +64,7 @@ func LoadConfig() (Config, error) {
 		config.MachineTimeout = seconds(*file.MachineTimeout)
 	}
 	if config.Socket == "" {
-		config.Socket = file.Socket
+		config.Socket, config.SocketFromFile = file.Socket, file.Socket != ""
 	}
 	if config.Socket != "" {
 		return config, nil
