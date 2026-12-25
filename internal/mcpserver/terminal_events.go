@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,10 +25,11 @@ func terminalDescriptor() eventDescriptor {
 	number := map[string]any{"type": []string{"integer", "null"}}
 	return eventDescriptor{
 		Name: terminalEventName, Delivery: []string{"poll"},
-		Description: "Poll once before starting helpers. Follow one terminal (t3 or box/t3) or your direct children on any machine (requires HC_TERMINAL_ID). Reports idle, done, blocked, error, finish, loss and restart.",
+		Description: "A terminal became idle, done, blocked or error, changed the kind of that status, finished, was lost or restarted. Becoming working is not reported. Follow one terminal or all your direct children. Poll once before starting helpers: a terminal that finished before the first poll is never reported. If truncated is true, changes may be missing, so check current state with tools.",
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"terminal": map[string]any{"type": "string", "pattern": terminalAddress.String()}, "children": map[string]any{"const": true}},
-			"oneOf":      []any{map[string]any{"required": []string{"terminal"}}, map[string]any{"required": []string{"children"}}}},
+			"properties": map[string]any{"terminal": map[string]any{"type": "string", "pattern": terminalAddress.String(), "description": "Address of one terminal: t3, or box/t3 on another machine. Not a name."},
+				"children": map[string]any{"const": true, "description": "Follow every terminal started directly from yours, on any machine. Only works when herdr-mcp runs inside a terminal of the same hc core."}},
+			"oneOf": []any{map[string]any{"required": []string{"terminal"}}, map[string]any{"required": []string{"children"}}}},
 		PayloadSchema: map[string]any{"type": "object", "required": []string{"terminal", "machine", "parent", "change", "status"},
 			"properties": map[string]any{"terminal": text, "machine": nullable, "parent": nullable, "status": nullable, "kind": text,
 				"change": map[string]any{"enum": []string{"status", "finished", "lost", "restarted"}},
@@ -115,22 +117,22 @@ func parseTerminalPoll(p *eventsPollParams, parent string) (string, pollRequest,
 	}
 	scope, _ := p.Arguments["terminal"].(string)
 	if len(p.Arguments) != 1 {
-		return "", r, invalidParams("specify exactly one of terminal or children: true")
+		return "", r, invalidParams("arguments must be exactly one of terminal (such as t3 or box/t3) or children: true")
 	}
 	if p.Arguments["children"] == true {
 		if parent == "" {
-			return "", r, invalidParams("children requires HC_TERMINAL_ID")
+			return "", r, invalidParams("children needs herdr-mcp to run inside a terminal of the same hc core, where HC_TERMINAL_ID is set; name a terminal instead")
 		}
 		scope = "children:" + parent
 	} else if !terminalAddress.MatchString(scope) {
-		return "", r, invalidParams("use a terminal address such as t3 or box/t3")
+		return "", r, invalidParams("arguments must be a terminal address such as t3 or box/t3, not a name, or children: true")
 	}
 	if p.Cursor != nil {
 		epoch, rest, _ := strings.Cut(*p.Cursor, ".")
 		number, key, ok := strings.Cut(rest, ".")
 		seq, err := strconv.ParseUint(number, 10, 64)
 		if !ok || epoch == "" || err != nil || key != scope {
-			return "", r, invalidParams("invalid cursor for this scope")
+			return "", r, invalidParams("cursor is malformed or came from a poll with other arguments; send it only with the arguments it was returned for")
 		}
 		r.seq, r.epoch = seq, epoch
 	}
@@ -161,7 +163,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	if ready != nil {
 		select {
 		case <-ctx.Done():
-			return nil, rpcError(ctx.Err())
+			return nil, rpcError(fmt.Errorf("hc has not sent its terminal list yet: %w", ctx.Err()))
 		case <-ready:
 		}
 	}
@@ -187,7 +189,7 @@ func (s *Server) pollTerminals(ctx context.Context, p *eventsPollParams) (*event
 	e.mu.Unlock()
 	if feedErr != nil {
 		if len(result.Events) == 0 {
-			return nil, rpcError(feedErr)
+			return nil, rpcError(fmt.Errorf("the event connection to hc is down: %w", feedErr))
 		}
 		result.Truncated = true
 		return result, nil

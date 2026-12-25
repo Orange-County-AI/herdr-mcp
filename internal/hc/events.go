@@ -118,7 +118,7 @@ func (c *Client) terminalFeed(timeout time.Duration) herdr.TerminalFeed {
 			switch {
 			case first:
 				if msg.Result == nil || msg.Result.Terminals == nil {
-					return fmt.Errorf("events.subscribe: expected a snapshot, got %s", msg.Error)
+					return fmt.Errorf("hc answered events.subscribe without a terminal list (error: %s)", msg.Error)
 				}
 				f = *msg.Result
 				first = false

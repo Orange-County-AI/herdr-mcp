@@ -251,10 +251,9 @@ takes 8 MB; over `serve` a whole request is limited to 4 MiB, about 3 MiB of
 binary). The folder must exist and, unlike `file_write`, this doesn't replace
 the file in one step.
 
-**Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
-machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are
-refused. To reach another machine, use a tool's `on` argument or a terminal
-address such as `box/t7`.
+**Classic only.** `doctor`, `install-service`, saved SSH machine routing and
+schema refresh; their flags, `--socket` and `--herdr-bin` are refused. To reach
+another machine, use a tool's `on` argument or a terminal address such as `box/t7`.
 
 ## Streamable HTTP protocol support
 
@@ -606,13 +605,16 @@ Use native authenticated private HTTPS, or Cloudflare Access with a loopback ori
 `herdr-mcp stdio --experimental-events` offers the
 [MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx)
 (Beta, [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md))
-for one event, `pane.agent_status_changed`. It is off by default. Delivery is
-poll only: `events/list` and `events/poll`. `serve` does not accept the flag,
+for one event per backend: `pane.agent_status_changed` on classic Herdr and
+`terminal.status` on [hc](#events-on-hc). It is off by default. Delivery
+is poll only: `events/list` and `events/poll`. `serve` does not accept the flag,
 and push and webhooks are not implemented.
 
 These are protocol requests made by the client, not tools a model can call. A
 client needs MCP `2026-07-28` and support for poll delivery; ordinary tool
 support does not imply either.
+
+### Events on classic Herdr
 
 ```json
 {"name":"pane.agent_status_changed","arguments":{"pane_id":"w1:p1","machine":"local:work"},"cursor":null}
@@ -641,6 +643,40 @@ a further pane gets `ResourceExhausted`. A dropped connection is reopened by the
 next poll, after buffered events are delivered. The events follow the
 `events.wait` method policy: deny it and `events/list` is empty and polls fail.
 `events.subscribe` stays unavailable as a tool.
+
+### Events on hc
+
+`herdr-mcp stdio --backend hc --experimental-events` offers `terminal.status` for
+one terminal (`t3`, or `box/t3` on another machine) or all your direct children on
+any machine. `children` needs the bridge to run inside a terminal of the same core.
+
+```json
+{"name":"terminal.status","arguments":{"terminal":"box/t3"},"cursor":null}
+{"name":"terminal.status","arguments":{"children":true},"cursor":null}
+```
+
+**Poll once before starting helpers**: that opens the connection, and a finish
+before it is never reported. Polling works as above, but `maxEvents` is capped at
+1,000 and a cursor sent with other arguments is an error.
+
+`data` has `terminal`, `machine` (null for this one), `parent` (or null), `change`,
+`status` (or null) and any reported `kind`. `change` is `status` (now `idle`, `done`,
+`blocked` or `error`, or a new `kind`; never `working`), `finished`, `lost` or
+`restarted`. `finished` and `lost` add `exit`: `code`, `signal` and `reason`.
+
+`truncated: true` means check current state with tools. Every older cursor gets it
+after five minutes without a poll, a bridge restart, a dropped connection to hc, or
+an overflow in hc or the bridge (1,000 events across all terminals). Only the
+affected scope gets it when `maxAgeMs` excluded events, a terminal was removed
+before its end was heard, or a remote terminal changed while its machine was
+disconnected. Every poll says it while a machine with an unfinished terminal in
+scope is disconnected or can't be checked.
+
+Without `truncated`, you can still miss a remote outage hc hasn't noticed (about
+45 s by default), a child both started and removed during an outage, or a hung
+local core for up to 45 s. While hc is unreachable, polls return buffered events,
+then fail; the bridge keeps reconnecting. Denying `terminal.wait` empties
+`events/list` and makes polls fail.
 
 ## Development
 

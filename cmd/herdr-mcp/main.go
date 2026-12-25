@@ -207,7 +207,7 @@ func runStdio(arguments []string) error {
 	flags := flag.NewFlagSet("stdio", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	common := addCommonFlags(flags)
-	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental poll-only MCP Events for pane or terminal status")
+	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental MCP Events, by polling only: pane agent status, or terminal status with --backend hc")
 	addBackendFlag(flags, common)
 	if err := flags.Parse(arguments); err != nil {
 		return err
