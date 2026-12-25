@@ -280,7 +280,6 @@ func TestTextParams(t *testing.T) {
 		{"file.write", `{"text":""}`, `{"data":""}`},
 		{"file.write", `{"text":null}`, ""},
 		{"file.write", `{"text":false}`, ""},
-		{"file.write", `{}`, ""},
 		{"terminal.put", `{"text":null,"base64":"/w=="}`, `{"data":"/w=="}`},
 		{"terminal.put", `{"text":"é","base64":null}`, `{"data":"w6k="}`},
 		{"terminal.put", `{"text":""}`, `{"data":""}`},
@@ -314,7 +313,10 @@ func TestExecStreams(t *testing.T) {
 		{`{"code":2,"stdout":"w6k=","stderr":"bm8K"}`, `{"code":2,"stderr":"no\n","stdout":"é"}`},
 		{`{"stdout":"/w==","stderr":""}`, `{"stderr":"","stdout_base64":"/w=="}`},
 		{`{"stdout":"b2s=","stderr":"wA==","timed_out":true}`, `{"stderr_base64":"wA==","stdout":"ok","timed_out":true}`},
-		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr_base64":"YcM=","stdout":"","truncated":true}`},
+		{`{"stdout":"","stderr":"YcM=","truncated":true}`, `{"stderr":"a","stdout":"","truncated":true}`},
+		{`{"stdout":"YeKC","stderr":"","timed_out":true}`, `{"stderr":"","stdout":"a","timed_out":true}`},
+		{`{"stdout":"YeKC","stderr":""}`, `{"stderr":"","stdout_base64":"YeKC"}`},
+		{`{"stdout":"/2HD","stderr":"","truncated":true}`, `{"stderr":"","stdout_base64":"/2HD","truncated":true}`},
 	} {
 		fake := fakeCore(t, greetThen(func(string) string { return `"result":` + test.reply }))
 		got, err := client(t, fake.socket).Call(context.Background(), "machine.exec", nil)

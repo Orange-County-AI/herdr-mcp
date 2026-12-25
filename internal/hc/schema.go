@@ -71,13 +71,9 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 		if strings.HasPrefix(method.Name, "terminal.put_") {
 			continue
 		}
-		switch method.Name {
-		case "machine.exec":
-			method.Description = "Run one command without a terminal and return its exit code, stdout and stderr as text. A stream that isn't UTF-8 comes back as stdout_base64 or stderr_base64 instead. The command and everything it started are ended at timeout (default 60 s). A nonzero exit or a timeout is a result, not an error."
-		case "file.write":
-			method.Description = "Write a text file, replacing any existing content and creating missing folders. For a binary file, pipe base64 text into a decoder with machine_exec."
-		case "terminal.put":
-			method.Description = "Write a file beside a live terminal, on its machine, for its program to read. Give exactly one of text or base64 (for binary). The file is removed with the terminal. Types nothing: send the returned path yourself."
+		if method.Name == "machine.exec" {
+			method.Description = strings.Replace(method.Description, "(base64)", "as text", 1) +
+				" A stream that isn't UTF-8 comes back as stdout_base64 or stderr_base64 instead."
 		}
 		properties := map[string]any{}
 		required := []string{}
@@ -93,8 +89,8 @@ func parseSchema(data []byte) (*herdr.Schema, map[string]bool, error) {
 				param.Name = "text"
 				param.Schema = map[string]any{"type": "string", "description": "The whole new content, as text, at most 8 MB."}
 			case method.Name == "terminal.put" && param.Name == "data":
-				properties["text"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a text file, at most 8 MB."}
-				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a binary file, as base64 without line breaks, at most 8 MB decoded."}
+				properties["text"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a text file, at most 8 MB. Give exactly one of text or base64."}
+				properties["base64"] = map[string]any{"type": []string{"string", "null"}, "description": "The content of a binary file, as base64 without line breaks, at most 8 MB decoded. Give exactly one of text or base64."}
 				continue
 			}
 			herdr.RewriteRefs(param.Schema, componentPrefix, requestPrefix)

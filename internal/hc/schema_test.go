@@ -19,6 +19,26 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var fixture struct {
+		Methods []struct{ Name, Description string }
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range fixture.Methods {
+		got := schema.Descriptions[method.Name]
+		switch method.Name {
+		case "machine.exec":
+			want := strings.Replace(method.Description, "(base64)", "as text", 1)
+			if !strings.HasPrefix(got, want) || !strings.Contains(got, "stdout_base64") || !strings.Contains(got, "stderr_base64") {
+				t.Errorf("machine.exec description = %q", got)
+			}
+		case "terminal.put", "file.write":
+			if got != method.Description {
+				t.Errorf("%s description = %q, want %q", method.Name, got, method.Description)
+			}
+		}
+	}
 	methods, err := schema.Methods(nil, DefaultDenyMethods)
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +79,8 @@ func TestSchemaBecomesStandaloneTools(t *testing.T) {
 		for _, arg := range test.args {
 			if props[arg] == nil {
 				t.Errorf("%s missing %s", test.name, arg)
+			} else if test.name == "terminal_put" && !strings.Contains(props[arg].(map[string]any)["description"].(string), "exactly one of text or base64") {
+				t.Errorf("terminal_put %s = %v", arg, props[arg])
 			}
 		}
 		encoded, _ := json.Marshal(input)

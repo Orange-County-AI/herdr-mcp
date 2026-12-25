@@ -71,27 +71,41 @@ func execResult(result json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(result, &fields); err != nil {
 		return nil, err
 	}
-	output := make(map[string]any, len(fields))
-	for key, value := range fields {
-		output[key] = value
-	}
+	cut := string(fields["truncated"]) == "true" || string(fields["timed_out"]) == "true"
 	for _, key := range []string{"stdout", "stderr"} {
 		var stream []byte
 		if err := json.Unmarshal(fields[key], &stream); err != nil {
 			return nil, fmt.Errorf("decode %s: %w", key, err)
 		}
-		// Truncation can split a character. Preserve every byte in that case too.
+		// hc can stop partway through the last character.
+		if cut && len(stream) > 0 {
+			i := len(stream) - 1
+			for i > 0 && !utf8.RuneStart(stream[i]) {
+				i--
+			}
+			if !utf8.FullRune(stream[i:]) {
+				stream = stream[:i]
+			}
+		}
 		if !utf8.Valid(stream) {
-			output[key+"_base64"] = fields[key]
-			delete(output, key)
+			fields[key+"_base64"] = fields[key]
+			delete(fields, key)
 			continue
 		}
-		output[key] = string(stream)
+		text, err := encodeResult(string(stream))
+		if err != nil {
+			return nil, err
+		}
+		fields[key] = text
 	}
+	return encodeResult(fields)
+}
+
+func encodeResult(value any) (json.RawMessage, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(output); err != nil {
+	if err := enc.Encode(value); err != nil {
 		return nil, err
 	}
 	return bytes.TrimSpace(buf.Bytes()), nil
