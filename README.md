@@ -225,15 +225,15 @@ started. A failed call also carries `hc`'s `kind` and `hint`, when `hc` sends
 them.
 
 **Text and binary.** Commands, files and reads use plain text: `machine_exec`
-takes `input`, `file_write` takes `text`, and `terminal_put` takes exactly one of
-`text` or `base64`. Command output that isn't UTF-8 comes back unaltered as
-`stdout_base64` or `stderr_base64`, in place of `stdout` or `stderr`.
-`terminal_read` and `file_read` return only text, with no structured content. A
-file read starts with a line such as `[lines 1-40 of 200]`; an incomplete
-terminal read adds a note saying so, with the reason if `hc` gives one. To write
-a binary file, use `terminal_put` with `base64` for one beside a live terminal,
-removed with it. For any other path, send base64 as the `input` of a
-`machine_exec` that decodes it, such as `base64 -d > logo.png` as its `line`.
+takes `input`, `file_write` `text`, and `terminal_put` `text` or `base64`. Output
+cut at `hc`'s limit or timeout drops a trailing half character and stays text;
+other non-UTF-8 output comes back unaltered as `stdout_base64` or
+`stderr_base64`. `terminal_read` and `file_read` return only text. File reads
+start with a line like `[lines 1-40 of 200]`; an incomplete terminal read says
+so. `terminal_put` with `base64` writes a binary file beside a live terminal,
+removed with it. Elsewhere, use `machine_exec` with `base64 -d > logo.png` as
+`line` and base64 `input` (8 MB limit, about 6 MB binary). The folder must exist
+and, unlike `file_write`, this doesn't replace the file in one step.
 
 **Classic only.** `doctor`, `install-service`, `--experimental-events`, saved SSH
 machine routing and schema refresh; their flags, `--socket` and `--herdr-bin` are
