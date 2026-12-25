@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/execution-associates/herdr-mcp/internal/app"
 	"github.com/execution-associates/herdr-mcp/internal/hc"
 	"github.com/execution-associates/herdr-mcp/internal/herdr"
 	"github.com/execution-associates/herdr-mcp/internal/httptransport"
@@ -55,6 +57,8 @@ server_stop and server_restart affect every terminal, so they are off by default
 hc's own errors carry a kind and usually a hint.`
 
 type commonFlags struct {
+	appTools           bool
+	appBinary          string
 	experimentalEvents bool // stdio only
 	stdio              bool // only stdio speaks as the terminal it runs in
 	backend            string
@@ -209,6 +213,7 @@ func runStdio(arguments []string) error {
 	common := addCommonFlags(flags)
 	experimentalEvents := flags.Bool("experimental-events", false, "offer experimental MCP Events, by polling only: pane agent status, or terminal status with --backend hc")
 	addBackendFlag(flags, common)
+	flags.BoolVar(&common.appTools, "app-tools", false, "offer Herdr desktop window tools with --backend hc")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
@@ -217,6 +222,7 @@ func runStdio(arguments []string) error {
 	}
 	common.experimentalEvents = *experimentalEvents
 	common.stdio = true
+	common.appBinary = cmp.Or(os.Getenv("HERDR_MCP_APP"), "herdr-app")
 	if err := selectBackend(flags, common); err != nil {
 		return err
 	}
@@ -233,7 +239,11 @@ func runStdio(arguments []string) error {
 	go watchSchema(ctx, bundle, *common)
 	defer closeMachines(bundle)
 	defer bundle.Server.Close()
-	log.Printf("herdr: version=%s protocol=%d socket=%s tools=%d", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.Socket(), bundle.Server.ToolCount())
+	count := bundle.Server.ToolCount()
+	if common.appTools {
+		count += 5
+	}
+	log.Printf("herdr: version=%s protocol=%d socket=%s tools=%d", describeVersion(bundle.HerdrVersion), bundle.Protocol, bundle.Client.Socket(), count)
 	log.Printf("machines: %s", describeMachineRouting(ctx, bundle, *common))
 	return bundle.Server.MCP.Run(ctx, &mcp.StdioTransport{})
 }
@@ -354,6 +364,9 @@ var classicFlags = map[string]string{
 func selectBackend(flags *flag.FlagSet, common *commonFlags) error {
 	switch common.backend {
 	case "herdr":
+		if common.appTools {
+			return errors.New("--app-tools needs --backend hc")
+		}
 		return nil
 	case "hc":
 	default:
@@ -528,9 +541,23 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		}
 	}
 
+	if flags.appTools {
+		options.Instructions += "\nThe herdr_app_* tools are different: they act on the Herdr desktop window."
+	}
 	server, err := mcpserver.New(options)
 	if err != nil {
 		return nil, err
+	}
+	if flags.appTools {
+		opts := app.Options{Binary: flags.appBinary}
+		for _, method := range server.Methods {
+			if method.Method == "terminal.run" {
+				opts.Run = true
+				props, _ := method.InputSchema["properties"].(map[string]any)
+				_, opts.Task = props["task"]
+			}
+		}
+		app.Register(server.MCP, opts)
 	}
 	bundle.Server = server
 	bundle.SchemaDigest = schema.Digest
