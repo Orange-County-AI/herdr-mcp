@@ -256,7 +256,8 @@ everything in the window, even if you deny `terminal.read`.
 
 An agent can create, name, move and select spaces and tabs, arrange panes, show
 terminals and agents, and switch or adjust layouts. Through these tools it can't
-close anything, type or paste, load mods or change the app. The allowed list is
+close anything, type or paste, change the app, or add or open a mod itself, though
+an installed layout it switches to may use its own mods. The allowed list is
 fixed, and method patterns don't hide these five tools.
 
 The `argv` and `task` arguments start programs, so both are refused unless your
